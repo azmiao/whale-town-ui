@@ -113,7 +113,7 @@ const RING_LOTS = [
   [0, 3], [17, 3], [0, 9], [17, 9], [0, 0], [17, 0], [0, 12], [17, 12],
 ];
 const PORT_LOTS = [[6, 0], [3, 0], [0, 0], [0, 3], [3, 3], [6, 3], [0, 9], [3, 6], [0, 6], [6, 6]];
-const BUILD_ORDER = ['WORKSHOP', 'TRADE_POST', 'WAREHOUSE', 'RELAY_BEACON'];
+const BUILD_ORDER = ['WORKSHOP', 'KITCHEN', 'TRADE_POST', 'WAREHOUSE', 'RELAY_BEACON'];
 
 export function generateWorld(overview) {
   const grid = gridDimOf(overview);

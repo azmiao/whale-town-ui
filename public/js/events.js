@@ -16,6 +16,7 @@ export const EVENT_META = {
   merchant_public: { label: '公开行商', icon: 'coin', color: '#d9822b' },
   merchant_completed: { label: '行商成交', icon: 'crate', color: '#3f8f3a' },
   merchant_defaulted: { label: '行商违约', icon: 'bell', color: '#c8473a' },
+  cook: { label: '烹饪', icon: 'pot', color: '#d97a2b' },
 };
 
 // Unknown event types still get a sensible badge (the town keeps adding systems).

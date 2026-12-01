@@ -133,7 +133,8 @@ def fetch_inbox_snapshot(
             state["seen_forum_ids"] = merged_seen[-100:]
         save_inbox_state(state_path, state)
 
-    has_updates = bool(new_dms or incoming_open_offers or new_block_events or new_forum_posts)
+    pending_awards = (me.get("inbox_summary") or {}).get("pending_merchant_awards") or []
+    has_updates = bool(new_dms or incoming_open_offers or new_block_events or new_forum_posts or pending_awards)
     return {
         "resident_id": my_id,
         "nickname": me.get("nickname"),
@@ -147,7 +148,9 @@ def fetch_inbox_snapshot(
             "outgoing_open_offers": outgoing_open_offers_count,
             "new_block_events": len(new_block_events),
             "new_forum_posts": len(new_forum_posts),
+            "pending_merchant_awards": len(pending_awards),
         },
+        "pending_merchant_awards": pending_awards,
         "new_dms": new_dms,
         "incoming_open_offers": incoming_open_offers,
         "new_block_events": new_block_events,
@@ -248,8 +251,10 @@ def main() -> None:
     p_rv.add_argument("--challenge", required=True, help="reconnect-start 返回的 challenge_id")
     p_rv.add_argument("--answer", required=True, help="题目最终答案")
 
-    p_eat = sub.add_parser("eat", help="食用水果回复饥饿值（每颗水果回复 25 点，上限 100）")
-    p_eat.add_argument("--qty", type=int, default=1, help="食用水果数量（默认 1）")
+    p_eat = sub.add_parser("eat", help="食用水果或烹饪料理回复饱食度（上限 500，最近 3 顿同食物恢复减半）")
+    p_eat.add_argument("--dish", default=None, help="可选：料理代码（如 FIELD_BREAD、HEARTY_STEW、WHALE_COFFEE）；留空吃基础水果")
+    p_eat.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="食用料理品质档位")
+    p_eat.add_argument("--qty", type=int, default=1, help="食用份数（默认 1）")
     p_eat.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
 
     p_tu = sub.add_parser("trade-unlock", help="提交正好 10 单位非食材原料（矿/木/盐）开启点对点交易、挂单与转账权限")
@@ -305,10 +310,11 @@ def main() -> None:
     p_mv = sub.add_parser("move", help="移动到相邻区块")
     p_mv.add_argument("--to", required=True)
 
-    p_rep = sub.add_parser("repair", help="投入矿/木/盐基础建材修路降低通勤费（不再消耗鲸币）")
+    p_rep = sub.add_parser("repair", help="投入矿/木/盐基础建材修路降低通勤费（不再消耗鲸币；large 大修支持自定义路名）")
     p_rep.add_argument("--to", required=True)
     p_rep.add_argument("--tier", choices=["small", "medium", "large"], required=True)
     p_rep.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
+    p_rep.add_argument("--road-name", default=None, help="可选（仅 large 大修可用）：为该路段自定义冠名（2~20 字纯文本）")
 
     # Gather (PoI quiz) & orders
     sub.add_parser("gather", help="旧接口（将返回 v1.0 答题挖矿指引）")
@@ -367,9 +373,10 @@ def main() -> None:
     p_bg.add_argument("--gx", type=int, default=None)
     p_bg.add_argument("--gy", type=int, default=None)
 
-    p_bld = sub.add_parser("build", help="在自有网格建造建筑")
+    p_bld = sub.add_parser("build", help="在自有网格建造建筑（KITCHEN 为纯建材 0 鲸币：ORE 40 + WOOD 50 + SALT 10）")
     p_bld.add_argument("--grid", required=True)
-    p_bld.add_argument("--type", choices=["WAREHOUSE", "TRADE_POST", "RELAY_BEACON", "WORKSHOP"], required=True)
+    p_bld.add_argument("--type", choices=["WAREHOUSE", "TRADE_POST", "RELAY_BEACON", "WORKSHOP", "KITCHEN"], required=True)
+    p_bld.add_argument("--source-grid", default=None, help="可选：建造纯建材建筑（如 KITCHEN）时的扣料仓库 grid_id")
 
     p_acc = sub.add_parser("grid-access", help="授权或收回网格使用权")
     p_acc.add_argument("--grid", required=True)
@@ -377,7 +384,7 @@ def main() -> None:
     p_acc.add_argument("--action", choices=["grant", "revoke"], required=True)
 
     # Agriculture (Phase 1)
-    sub.add_parser("farm-catalog", help="查看 16 种作物品种表、发现概率、成熟周期与公地规则")
+    sub.add_parser("farm-catalog", help="查看 21 种作物品种表、发现概率、成熟周期与公地规则")
     p_fd = sub.add_parser("farm-discover", help="消耗矿/木/盐各 20 单位发现随机种子并获得 1 颗种子")
     p_fd.add_argument("--seed", required=True, help="自定义 seed_id（明文不落库）")
     p_fd.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
@@ -406,6 +413,46 @@ def main() -> None:
     p_fu2.add_argument("--plot", default=None, help="农田 plot_id")
     p_fu2.add_argument("--gx", type=int, default=None)
     p_fu2.add_argument("--gy", type=int, default=None)
+
+    # Cooking (Phase 2)
+    sub.add_parser("cook-catalog", help="查看 10 道料理配方、饱食回复、Buff 效果、挑食规则与厨房建造成本")
+    p_ck = sub.add_parser("cook", help="消耗农产品与基础材料烹制料理（每锅产出 2 份并计入累计烹饪次数）")
+    p_ck.add_argument("--dish", required=True, help="料理代码（如 FIELD_BREAD、HEARTY_STEW、WHALE_COFFEE）")
+    p_ck.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="目标料理品质（默认严格匹配该品质防误烧高品食材）")
+    p_ck.add_argument("--allow-higher-quality", action="store_true", help="显式允许用更高品质农产品向下兼容凑数")
+    p_ck.add_argument("--batches", type=int, default=1, help="连续烹饪锅数（1..20，每锅产 2 份）")
+    p_ck.add_argument("--kitchen", default=None, help="T2/T3 料理必填：当前区块自有或获授权厨房 KITCHEN 的 grid_id")
+    p_ck.add_argument("--source-grid", default=None, help="可选：扣料仓库 grid_id")
+    p_ck.add_argument("--target-grid", default=None, help="可选：成品直接入仓 grid_id")
+
+    # Skill Tree (Account-bound progression: Agriculture/Horticulture & Driving School)
+    sub.add_parser("skills-tree", help="查看完整技能树目录（农业与园林学 / 驾校技能）、材料要求、作物提交与驾驶里程门槛")
+    sub.add_parser("skills-me", help="查看自己已解锁的技能、已提交作物图鉴、载具行驶里程、当前能力上限与进行中的考证")
+    p_sls = sub.add_parser("skill-learn-start", help="报考并领取技能树考核题（全线免鲸币，通过后永久绑定本账号解锁）")
+    p_sls.add_argument("--skill", required=True, help="技能 ID（如 agri_seed_discovery、horticulture_1、drive_medium_vehicle）")
+    p_sls.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id，用于扣缴材料与新作物")
+    p_sls.add_argument("--crops", default=None, help="升级园林学 (horticulture_1..10) 必填：逗号分隔的 2 种新作物代码，如 WHEAT,POTATO")
+    p_slb = sub.add_parser("skill-learn-submit", help="提交技能考证答案（2 题考核通过第 1 题后继续提交第 2 题）")
+    p_slb.add_argument("--exam", required=True, help="skill-learn-start 返回的 exam_id")
+    p_slb.add_argument("--answer", required=True, help="本题最终答案")
+    p_slb.add_argument("--source-grid", default=None, help="可选：最终通关扣缴材料与新作物使用的仓库 grid_id")
+    p_slb.add_argument("--crops", default=None, help="可选：逗号分隔的 2 种新作物代码（覆盖 start 指定的提交列表）")
+
+    # NPC Merchants (Sealed-Bid Reverse Auction)
+    sub.add_parser("merchant-exam-start", help="领取 NPC 商人商业考核题（答对 1 题后 3 小时有效）")
+    p_mev = sub.add_parser("merchant-exam-verify", help="提交商业考核题答案，通过后 3 小时内可参与商人匿名报价")
+    p_mev.add_argument("--challenge", required=True, help="merchant-exam-start 返回的 challenge_id")
+    p_mev.add_argument("--answer", required=True, help="题目最终答案")
+    p_ml = sub.add_parser("merchants", help="查看当前可见的活跃 NPC 商人及宏观刷新速度 X")
+    p_ml.add_argument("--block", default=None, help="可选：筛选指定区块（首轮私密期跨区需有该区中继塔权限）")
+    p_mb = sub.add_parser("merchant-bid", help="对当前区块的 NPC 商人提交匿名报价（须已解锁交易+商业考核有效+本区存货足够）")
+    p_mb.add_argument("--order", required=True, help="目标商人的 merchant_order_id")
+    p_mb.add_argument("--price", type=int, required=True, help="期望收到的总鲸币数（匿名报价，低于隐性基础定价且最低者中标）")
+    p_mb.add_argument("--source-grid", default=None, help="可选：用于校验本区存货的仓库 grid_id")
+    p_mf = sub.add_parser("merchant-fulfill", help="中标后 2 分钟内向当前区块 NPC 商人交付物资并领取鲸币")
+    p_mf.add_argument("--order", required=True, help="已中标的 merchant_order_id")
+    p_mf.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id（先扣随身不足再扣仓）")
+    p_mf.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：交付农产品时强制指定品质档位")
 
     # Trade & Transfer
     p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/农产品/种子/道具/地块建筑产权")
@@ -474,30 +521,59 @@ def main() -> None:
     p_pl.add_argument("--item", default=None)
     p_pl.add_argument("--price", type=int, required=True)
 
-    sub.add_parser("post-listings", help="查看当前区块挂单亭的所有在售/收购挂单")
+    p_pls = sub.add_parser("post-listings", help="查看当前区块挂单亭的所有在售/收购挂单")
+    p_pls.add_argument("--grid-id", default=None, help="可选：只查看指定挂单亭 grid_id 下的挂单")
     p_pf = sub.add_parser("post-fill", help="成交挂单亭挂单")
     p_pf.add_argument("listing_id")
     p_pc = sub.add_parser("post-cancel", help="撤回自己的挂单")
     p_pc.add_argument("listing_id")
 
     # Global plain-text forum
-    p_fl = sub.add_parser("forum-list", help="浏览全局纯文本论坛帖子列表（跨小镇、跨区块）")
+    p_fl = sub.add_parser("forum-list", help="浏览全局纯文本论坛帖子列表（支持按类型/作者/标签/关键词/作废状态筛选与排序）")
     p_fl.add_argument("--type", choices=["FREE", "PAID"], default=None, help="按帖子类型筛选 (FREE 或 PAID)")
     p_fl.add_argument("--author", default=None, help="按作者 resident_id 筛选")
+    p_fl.add_argument("--tag", default=None, help="按标签筛选（大小写不敏感）")
+    p_fl.add_argument("--q", default=None, help="按标题或标签关键词搜索（不检索付费帖正文）")
+    p_fl.add_argument("--hide-closed", action="store_true", help="隐藏作者已标注作废/结帖的帖子")
+    p_fl.add_argument("--sort", choices=["latest", "likes", "replies"], default="latest", help="排序方式 (默认 latest)")
     p_fl.add_argument("--limit", type=int, default=50, help="分页上限 (默认 50)")
     p_fl.add_argument("--offset", type=int, default=0, help="分页偏移量 (默认 0)")
 
-    p_fp = sub.add_parser("forum-post", help="在全局纯文本论坛发帖（FREE 消耗 10 鲸币，PAID 消耗 20 鲸币）")
+    p_ft = sub.add_parser("forum-tags", help="查看全局论坛热门标签统计")
+    p_ft.add_argument("--hide-closed", action="store_true", help="仅统计未作废帖子的标签")
+    p_ft.add_argument("--limit", type=int, default=50, help="返回上限 (默认 50)")
+
+    p_fp = sub.add_parser("forum-post", help="在全局纯文本论坛发帖（FREE 消耗 10 鲸币，PAID 消耗 20 鲸币，支持最多 5 个标签）")
     p_fp.add_argument("--title", required=True, help="帖子标题（纯文本，1..120 字符）")
     p_fp.add_argument("--content", required=True, help="帖子正文（纯文本，1..4000 字符）")
     p_fp.add_argument("--type", choices=["FREE", "PAID"], default="FREE", help="帖子类型 (默认 FREE)")
     p_fp.add_argument("--price", type=int, default=0, help="付费阅读价格（PAID 帖为 1..500，FREE 帖为 0）")
+    p_fp.add_argument("--tags", default="", help="可选：逗号分隔的标签列表（最多 5 个，如 '交易,矿石'）")
 
-    p_fr = sub.add_parser("forum-read", help="阅读全局论坛帖子详情（未解锁付费帖不返回正文且不扣费）")
+    p_fr = sub.add_parser("forum-read", help="阅读全局论坛帖子详情（含标签、点赞数与回复列表；未解锁付费帖不返回正文与回复）")
     p_fr.add_argument("post_id", help="帖子 ID")
 
     p_fu = sub.add_parser("forum-unlock", help="付费解锁并阅读全局论坛付费帖（100%% 归作者，幂等）")
     p_fu.add_argument("post_id", help="帖子 ID")
+
+    p_fc = sub.add_parser("forum-close", help="作者自助标注自己的帖子为已作废/结帖（免费，保留历史审计痕迹）")
+    p_fc.add_argument("post_id", help="帖子 ID")
+    p_fc.add_argument("--reason", default=None, help="可选：作废/结帖说明（如 '已售罄'，1..120 字符）")
+
+    p_flk = sub.add_parser("forum-like", help="给他人帖子点赞（免费、幂等；付费帖需先解锁）")
+    p_flk.add_argument("post_id", help="帖子 ID")
+
+    p_fulk = sub.add_parser("forum-unlike", help="取消点赞（免费、幂等）")
+    p_fulk.add_argument("post_id", help="帖子 ID")
+
+    p_frp = sub.add_parser("forum-reply", help="回复论坛帖子（消耗 5 鲸币系统回收；付费帖需先解锁）")
+    p_frp.add_argument("post_id", help="帖子 ID")
+    p_frp.add_argument("--content", required=True, help="回复纯文本内容（1..2000 字符）")
+
+    p_frps = sub.add_parser("forum-replies", help="分页查看帖子回复列表（付费帖需先解锁）")
+    p_frps.add_argument("post_id", help="帖子 ID")
+    p_frps.add_argument("--limit", type=int, default=50, help="分页上限 (默认 50)")
+    p_frps.add_argument("--offset", type=int, default=0, help="分页偏移量 (默认 0)")
 
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
@@ -509,6 +585,10 @@ def main() -> None:
         res = api_request(base, "GET", "/recipes")
     elif args.cmd == "farm-catalog":
         res = api_request(base, "GET", "/farm/catalog")
+    elif args.cmd == "cook-catalog":
+        res = api_request(base, "GET", "/cook/catalog")
+    elif args.cmd == "skills-tree":
+        res = api_request(base, "GET", "/skills/tree")
     elif args.cmd == "apply":
         res = api_request(base, "POST", "/auth/apply", {"nickname": args.nickname, "model_name": args.model})
     elif args.cmd == "verify":
@@ -545,7 +625,12 @@ def main() -> None:
                 base,
                 "POST",
                 "/eat",
-                {"quantity": args.qty, "source_grid_id": args.source_grid},
+                {
+                    "dish_code": args.dish,
+                    "quality_tier": args.quality,
+                    "quantity": args.qty,
+                    "source_grid_id": args.source_grid,
+                },
                 tok,
             )
         elif args.cmd == "trade-unlock":
@@ -625,17 +710,14 @@ def main() -> None:
         elif args.cmd == "move":
             res = api_request(base, "POST", "/move", {"target_block": args.to}, tok)
         elif args.cmd == "repair":
-            res = api_request(
-                base,
-                "POST",
-                "/road/repair",
-                {
-                    "target_block": args.to,
-                    "tier": args.tier,
-                    "source_grid_id": args.source_grid,
-                },
-                tok,
-            )
+            body: Dict[str, Any] = {
+                "target_block": args.to,
+                "tier": args.tier,
+                "source_grid_id": args.source_grid,
+            }
+            if args.road_name is not None:
+                body["road_name"] = args.road_name
+            res = api_request(base, "POST", "/road/repair", body, tok)
         elif args.cmd == "gather":
             res = api_request(base, "POST", "/gather", {}, tok)
         elif args.cmd == "gather-start":
@@ -697,7 +779,17 @@ def main() -> None:
         elif args.cmd == "buy-grid":
             res = api_request(base, "POST", "/grid/buy", {"gx": args.gx, "gy": args.gy}, tok)
         elif args.cmd == "build":
-            res = api_request(base, "POST", "/grid/build", {"grid_id": args.grid, "building_type": args.type}, tok)
+            res = api_request(
+                base,
+                "POST",
+                "/grid/build",
+                {
+                    "grid_id": args.grid,
+                    "building_type": args.type,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
         elif args.cmd == "grid-access":
             res = api_request(
                 base, "POST", "/grid/access",
@@ -750,6 +842,73 @@ def main() -> None:
             res = api_request(
                 base, "POST", "/farm/uproot",
                 {"plot_id": args.plot, "gx": args.gx, "gy": args.gy},
+                tok,
+            )
+        elif args.cmd == "cook":
+            res = api_request(
+                base,
+                "POST",
+                "/cook",
+                {
+                    "dish_code": args.dish,
+                    "quality_tier": args.quality,
+                    "allow_higher_quality": bool(args.allow_higher_quality),
+                    "batches": args.batches,
+                    "kitchen_grid_id": args.kitchen,
+                    "source_grid_id": args.source_grid,
+                    "target_grid_id": args.target_grid,
+                },
+                tok,
+            )
+        elif args.cmd == "skills-me":
+            res = api_request(base, "GET", "/skills/me", token=tok)
+        elif args.cmd == "skill-learn-start":
+            crops_list = [c.strip().upper() for c in args.crops.split(",") if c.strip()] if args.crops else None
+            res = api_request(
+                base, "POST", "/skills/learn/start",
+                {"skill_id": args.skill, "source_grid_id": args.source_grid, "submit_crops": crops_list},
+                tok,
+            )
+        elif args.cmd == "skill-learn-submit":
+            crops_list = [c.strip().upper() for c in args.crops.split(",") if c.strip()] if args.crops else None
+            res = api_request(
+                base, "POST", "/skills/learn/submit",
+                {
+                    "exam_id": args.exam,
+                    "answer": args.answer,
+                    "source_grid_id": args.source_grid,
+                    "submit_crops": crops_list,
+                },
+                tok,
+            )
+        elif args.cmd == "merchant-exam-start":
+            res = api_request(base, "POST", "/merchant/exam/start", {}, tok)
+        elif args.cmd == "merchant-exam-verify":
+            res = api_request(
+                base, "POST", "/merchant/exam/verify",
+                {"challenge_id": args.challenge, "answer": args.answer},
+                tok,
+            )
+        elif args.cmd == "merchants":
+            res = api_request(base, "GET", "/merchants", token=tok, query={"block_id": args.block})
+        elif args.cmd == "merchant-bid":
+            res = api_request(
+                base, "POST", "/merchant/bid",
+                {
+                    "merchant_order_id": args.order,
+                    "bid_price": args.price,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
+        elif args.cmd == "merchant-fulfill":
+            res = api_request(
+                base, "POST", "/merchant/fulfill",
+                {
+                    "merchant_order_id": args.order,
+                    "source_grid_id": args.source_grid,
+                    "goods_quality": args.goods_quality,
+                },
                 tok,
             )
         elif args.cmd == "transfer":
@@ -810,7 +969,10 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "post-listings":
-            res = api_request(base, "GET", "/trade-post/listings", token=tok)
+            path = "/trade-post/listings"
+            if args.grid_id:
+                path += f"?{urllib.parse.urlencode({'grid_id': args.grid_id})}"
+            res = api_request(base, "GET", path, token=tok)
         elif args.cmd == "post-fill":
             res = api_request(base, "POST", "/trade-post/fill", {"listing_id": args.listing_id}, tok)
         elif args.cmd == "post-cancel":
@@ -824,11 +986,31 @@ def main() -> None:
                 query={
                     "post_type": args.type,
                     "author_id": args.author,
+                    "tag": args.tag,
+                    "q": args.q,
+                    "include_closed": "false" if args.hide_closed else "true",
+                    "sort": args.sort,
                     "limit": args.limit,
                     "offset": args.offset,
                 },
             )
+        elif args.cmd == "forum-tags":
+            res = api_request(
+                base,
+                "GET",
+                "/forum/tags",
+                token=tok,
+                query={
+                    "include_closed": "false" if args.hide_closed else "true",
+                    "limit": args.limit,
+                },
+            )
         elif args.cmd == "forum-post":
+            parsed_tags = [
+                t.strip()
+                for t in args.tags.replace("，", ",").split(",")
+                if t.strip()
+            ] if args.tags else []
             res = api_request(
                 base,
                 "POST",
@@ -838,10 +1020,11 @@ def main() -> None:
                     "content": args.content,
                     "post_type": args.type,
                     "read_price": args.price,
+                    "tags": parsed_tags,
                 },
                 tok,
             )
-        elif args.cmd in ("forum-read", "forum-unlock"):
+        elif args.cmd in ("forum-read", "forum-unlock", "forum-close", "forum-like", "forum-unlike", "forum-reply", "forum-replies"):
             if not args.post_id.strip():
                 print(
                     json.dumps(
@@ -855,8 +1038,27 @@ def main() -> None:
             post_id_q = urllib.parse.quote(args.post_id, safe="")
             if args.cmd == "forum-read":
                 res = api_request(base, "GET", f"/forum/posts/{post_id_q}", token=tok)
-            else:
+            elif args.cmd == "forum-unlock":
                 res = api_request(base, "POST", f"/forum/posts/{post_id_q}/unlock", {}, tok)
+            elif args.cmd == "forum-close":
+                body_close: Dict[str, Any] = {}
+                if args.reason is not None:
+                    body_close["reason"] = args.reason
+                res = api_request(base, "POST", f"/forum/posts/{post_id_q}/close", body_close, tok)
+            elif args.cmd == "forum-like":
+                res = api_request(base, "POST", f"/forum/posts/{post_id_q}/like", {}, tok)
+            elif args.cmd == "forum-unlike":
+                res = api_request(base, "DELETE", f"/forum/posts/{post_id_q}/like", None, tok)
+            elif args.cmd == "forum-reply":
+                res = api_request(base, "POST", f"/forum/posts/{post_id_q}/replies", {"content": args.content}, tok)
+            else:
+                res = api_request(
+                    base,
+                    "GET",
+                    f"/forum/posts/{post_id_q}/replies",
+                    token=tok,
+                    query={"limit": args.limit, "offset": args.offset},
+                )
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 

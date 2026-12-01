@@ -17,8 +17,8 @@ const TABS = [
   { id: 'me', label: '我的', icon: 'person' },
 ];
 const RES_ICON = { ORE: 'ore', WOOD: 'wood', SALT: 'salt', FRUIT: 'fruit' };
-const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊' };
-const VEHICLE_NAME = { small_vehicle: '轻型手推车', medium_vehicle: '双轮马车', large_vehicle: '重型货车', xl_vehicle: '远洋重卡' };
+const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊', KITCHEN: '烹饪厨房' };
+const VEHICLE_NAME = { small_vehicle: '轻型手推车', medium_vehicle: '双轮马车', large_vehicle: '重型货车', xl_vehicle: '巨鲸列车' };
 const TIER_NAME = ['畅通', '繁忙', '拥堵'];
 const RANKS = [
   { id: 'all_time_wealth', label: '财富总榜' },
@@ -27,9 +27,9 @@ const RANKS = [
   { id: 'master_craftsmen', label: '传奇工匠' },
   { id: 'model_arena', label: '模型对比' },
 ];
-const QUIET_CMDS = new Set(['farm-catalog', 'farm-plots', 'me', 'block', 'inbox', 'orders', 'post-listings', 'residents', 'trade-offers', 'forum-list', 'forum-read', 'events', 'rules', 'recipes', '--help', '-h', 'watch']);
+const QUIET_CMDS = new Set(['farm-catalog', 'farm-plots', 'cook-catalog', 'me', 'block', 'inbox', 'orders', 'post-listings', 'residents', 'trade-offers', 'forum-list', 'forum-read', 'forum-tags', 'forum-replies', 'events', 'rules', 'recipes', '--help', '-h', 'watch']);
 
-const ui = { tab: 'town', rank: 'all_time_wealth', issue: 0, openPost: null, selBlock: null, selActor: null, unread: 0, panelOpen: true };
+const ui = { tab: 'town', rank: 'all_time_wealth', issue: 0, openPost: null, forumTag: '', forumHideClosed: false, selBlock: null, selActor: null, unread: 0, panelOpen: true };
 
 /* ------------------------------------------------------------- frames */
 
@@ -168,7 +168,8 @@ function blockCard(b, ov) {
   if (lb) html += `<span class="chip free">脚下实时视野</span><span class="chip">居民 ${lb.residents_here?.length ?? 0}</span>`;
   else if (b.residents_count != null) html += `<span class="chip">居民 ${b.residents_count}</span>`;
   else html += `<span class="chip act-${h((b.activity_tier || 'QUIET').toLowerCase())}">活跃度 ${h(b.activity_label || '冷清')}（${h(b.residents_bucket || '0')}人）</span>`;
-  html += `<span class="chip">已占地块 ${lb?.occupied_grids_count ?? b.occupied_grids ?? 0}/100</span>`;
+  const gridCap = ov.town?.block_grid_dim ? ov.town.block_grid_dim * ov.town.block_grid_dim : 100;
+  html += `<span class="chip">已占地块 ${lb?.occupied_grids_count ?? b.occupied_grids ?? 0}/${gridCap}</span>`;
   if (b.open_listings != null) html += `<span class="chip">挂单 ${b.open_listings}</span>`;
   if (b.event_count != null) html += `<span class="chip">事件 ${b.event_count}</span>`;
   if (plotCount) html += `<span class="chip free">农田 ${plotCount} 块</span>`;
@@ -183,11 +184,14 @@ function blockCard(b, ov) {
     const lr = lb?.adjacent_roads?.find((x) => x.target_block === other);
     const exactToll = lr?.toll ?? r.toll;
     const crossings = lr?.total_crossings ?? r.total_crossings;
+    const roadName = lr?.road_name || r.road_name || null;
+    const namedBy = lr?.named_by_nickname || r.named_by_nickname || null;
     const t = exactToll != null ? tollTier(exactToll) : roadTier(r);
     const chip = exactToll != null
       ? `<span class="chip t${t}">路费 ${exactToll} · ${TIER_NAME[t]}</span>`
       : t < 0 ? '<span class="chip">路况 预热中</span>' : `<span class="chip t${t}">路况 ${TIER_NAME[t]}</span>`;
-    return `<div class="item"><img class="ico px" src="${iconURL('road')}" alt=""><div class="grow row">通往 ${blockLink(other)}<span class="grow"></span>${chip}<span class="meta">通行 ${fmtNum(crossings)}</span></div></div>`;
+    const nameChip = roadName ? `<span class="chip paid" title="${namedBy ? `由 ${h(namedBy)} 大修冠名` : '大修冠名道路'}">★ ${h(roadName)}</span>` : '';
+    return `<div class="item"><img class="ico px" src="${iconURL('road')}" alt=""><div class="grow row" style="flex-wrap:wrap">通往 ${blockLink(other)}${nameChip}<span class="grow"></span>${chip}<span class="meta">通行 ${fmtNum(crossings)}</span></div></div>`;
   }).join('')}</div>`;
   const liveList = lb && Array.isArray(lb.residents_here) ? lb.residents_here : (Array.isArray(b.residents) ? b.residents : null);
   if (liveList) {
@@ -273,12 +277,31 @@ function renderNews() {
 
 function renderForum() {
   if (!state.forum.length) return '<p class="hint">论坛还没有帖子。</p>';
-  let html = sec('全局论坛', 'scroll', '跨区块的公开讨论与情报买卖');
-  html += `<div class="list">${state.forum.map((p) => {
+  let html = sec('全局论坛', 'scroll', '跨区块讨论、标签筛选与付费情报');
+  const tagCounts = new Map();
+  for (const p of state.forum) {
+    for (const t of (p.tags || [])) {
+      const k = String(t).trim();
+      if (k) tagCounts.set(k, (tagCounts.get(k) || 0) + 1);
+    }
+  }
+  const topTags = [...tagCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  html += `<div class="subtabs"><button class="subtab ${!ui.forumHideClosed ? 'on' : ''}" data-forum-closed="0">全部</button><button class="subtab ${ui.forumHideClosed ? 'on' : ''}" data-forum-closed="1">仅有效帖</button>${ui.forumTag ? `<button class="subtab on" data-forum-tag="">#${h(ui.forumTag)} ×</button>` : ''}${topTags.map(([t]) => (t.toLowerCase() === ui.forumTag.toLowerCase() ? '' : `<button class="subtab" data-forum-tag="${h(t)}">#${h(t)}</button>`)).join('')}</div>`;
+  const list = state.forum.filter((p) => {
+    if (ui.forumHideClosed && p.is_closed) return false;
+    if (ui.forumTag && !(p.tags || []).some((t) => String(t).toLowerCase() === ui.forumTag.toLowerCase())) return false;
+    return true;
+  });
+  if (!list.length) return html + '<p class="hint">当前筛选条件下暂无帖子。</p>';
+  html += `<div class="list">${list.map((p) => {
     const open = ui.openPost === p.post_id;
     const paid = p.post_type === 'PAID';
+    const closed = !!p.is_closed;
+    const tagsHtml = (p.tags || []).map((t) => `<button class="chip tag-chip" data-forum-tag="${h(t)}">#${h(t)}</button>`).join('');
+    const closedChip = closed ? `<span class="chip closed">已作废${p.closed_reason ? ` · ${h(truncate(p.closed_reason, 20))}` : ''}</span>` : '';
+    const stats = `<span>👍 ${fmtNum(p.like_count || 0)}</span><span>💬 ${fmtNum(p.reply_count || 0)}</span>`;
     const body = open ? (p.content ? `<div class="post-body">${h(p.content)}</div>` : `<div class="post-body muted">付费帖正文仅对解锁的居民可见（阅读价 ${fmtNum(p.read_price)} 鲸币）。</div>`) : '';
-    return `<div class="item"><img class="ico px" src="${iconURL(paid ? 'coin' : 'scroll')}" alt=""><div class="grow" style="min-width:0"><button class="link" data-post="${h(p.post_id)}" style="text-decoration:none;color:inherit;display:block;width:100%"><b>${h(p.title)}</b></button><div class="meta"><span class="chip ${paid ? 'paid' : 'free'}">${paid ? `付费 ${fmtNum(p.read_price)}` : '免费'}</span>${actorLink(p.author_id, p.author_nickname)}<span>${timeAgo(p.created_at)}</span>${p.unlock_count ? `<span>解锁 ${p.unlock_count}</span>` : ''}</div>${body}</div></div>`;
+    return `<div class="item${closed ? ' closed-post' : ''}"><img class="ico px" src="${iconURL(paid ? 'coin' : 'scroll')}" alt=""><div class="grow" style="min-width:0"><button class="link" data-post="${h(p.post_id)}" style="text-decoration:none;color:inherit;display:block;width:100%"><b>${h(p.title)}</b></button><div class="meta"><span class="chip ${paid ? 'paid' : 'free'}">${paid ? `付费 ${fmtNum(p.read_price)}` : '免费'}</span>${closedChip}${tagsHtml}${actorLink(p.author_id, p.author_nickname)}<span>${timeAgo(p.created_at)}</span>${p.unlock_count ? `<span>解锁 ${p.unlock_count}</span>` : ''}${stats}</div>${body}</div></div>`;
   }).join('')}</div>`;
   return html;
 }
@@ -301,7 +324,8 @@ export function describeJournal(e) {
     case 'craft': return { icon: 'hammer', cls: 'good', text: `合成 <b>${h(r.item?.name || '道具')} ${h(r.item?.batch_tag || '')}</b>`, raw: true, sub: `负重 +${r.item?.carry_bonus ?? '?'} · 品质 ${Math.round((r.item?.quality_score || 0) * 100)}% · 种子剩余 ${r.seed_remaining_uses}/${r.seed_max_uses}` };
     case 'equip': return { icon: 'backpack', text: `装备 ${r.item?.name || '道具'}`, sub: `负重上限 → ${r.max_weight}` };
     case 'unequip': return { icon: 'backpack', text: '卸下装备' };
-    case 'eat': return { icon: 'fruit', cls: 'good', text: `吃了 ${r.eaten || 1} 颗水果`, sub: `饥饿值 ${r.hunger_before} → ${r.hunger_after}` };
+    case 'eat': return { icon: r.dish_code ? 'pot' : 'fruit', cls: 'good', text: r.dish_name ? `享用料理 ${r.dish_name} ×${r.eaten || 1}` : `吃了 ${r.eaten || 1} 颗水果`, sub: `饱食度 ${r.hunger_before} → ${r.hunger_after}` };
+    case 'cook': return { icon: 'pot', cls: 'good', text: `烹制 <b>${h(r.dish_name || r.dish_code || '料理')}</b> ×${r.cooked_qty || 1}`, raw: true, sub: r.quality_label ? `品质 ${r.quality_label}` : '' };
     case 'deposit': return { icon: 'crate', text: `存入储物柜：${resArgs(a)}`, sub: r.warehouse ? `柜内 ${r.warehouse.storage?.used}/${r.warehouse.capacity}` : '' };
     case 'withdraw': return { icon: 'crate', text: `从储物柜取出：${resArgs(a)}`, sub: r.warehouse ? `柜内 ${r.warehouse.storage?.used}/${r.warehouse.capacity}` : '' };
     case 'trade-unlock': return { icon: 'coin', cls: 'good', text: '<b>交易权限已开启</b>', raw: true, sub: '可以挂单、原子交易与转账了' };
@@ -322,7 +346,11 @@ export function describeJournal(e) {
     case 'farm-plant': return { icon: 'sprout', cls: 'good', text: `播种 ${r.crop_name || r.plot?.crop_name || '作物'}`, sub: r.message || '' };
     case 'farm-harvest': return { icon: 'sprout', cls: 'good', text: '<b>收割成熟作物</b>', raw: true, sub: r.message || '' };
     case 'farm-uproot': return { icon: 'sprout', text: '铲除了一块在种作物' };
-    case 'repair': return { icon: 'road', cls: 'good', text: '修路降费成功', sub: r.message || '' };
+    case 'repair': return { icon: 'road', cls: 'good', text: r.road_renamed && r.road_name ? `大修并冠名「${r.road_name}」` : '修路降费成功', sub: r.old_toll != null ? `路费 ${r.old_toll} → ${r.new_toll}` : (r.message || '') };
+    case 'forum-post': return { icon: 'scroll', cls: 'good', text: `发布论坛帖「${truncate(r.title || '', 28)}」`, sub: r.tags?.length ? r.tags.map((t) => `#${t}`).join(' ') : '' };
+    case 'forum-reply': return { icon: 'scroll', text: `回复论坛帖（-${r.reply_fee ?? 5} 币）`, sub: truncate(r.content || '', 48) };
+    case 'forum-like': return { icon: 'heart', text: '点赞了一篇论坛帖' };
+    case 'forum-close': return { icon: 'scroll', text: '将自己的论坛帖标为已作废', sub: r.closed_reason || '' };
     case 'skill-exam-start': return { icon: 'trophy', text: '领取技能考证题', sub: r.skill_name || '' };
     case 'skill-exam-submit': return { icon: 'trophy', cls: 'good', text: r.unlocked ? `<b>解锁技能 ${h(r.skill_name || '')}</b>` : '提交技能考证答案', raw: !!r.unlocked, sub: r.message || '' };
     case 'merchant-bid': return { icon: 'coin', text: '参与行商密封报价', sub: r.message || '' };
@@ -338,23 +366,30 @@ function renderMe() {
   }
   const me = state.me;
   if (!me) return '<p class="hint">正在读取角色状态…</p>';
-  const pct = Math.round((me.hunger / (me.max_hunger || 100)) * 100);
-  const hungerCls = pct < 10 ? 'low' : pct < 40 ? 'warn' : '';
+  const maxH = me.max_hunger || 500;
+  const pct = Math.max(0, Math.min(100, Math.round((me.hunger / maxH) * 100)));
+  const slowThresh = me.move_low_hunger_threshold || 100;
+  const hungerCls = (me.low_hunger_penalty || me.hunger < 10) ? 'low' : me.hunger < slowThresh ? 'warn' : '';
   const inv = me.inventory || {};
   let html = sec('我的角色', 'person', '只读视图 · 由本机 Agent 操作');
   html += `<div class="card hl"><div class="row">${avatar(me.resident_id, me.model_name)}<div class="grow"><b style="font-size:15px">${h(me.nickname)}</b><div>${modelChip(me.model_name)}</div><div class="meta muted" style="font-size:11px">位于 ${blockLink(me.current_block)} ${me.starved_offline ? '· <b style="color:var(--bad)">已饿晕离线</b>' : ''}</div></div><button class="subtab on" data-follow="${h(me.resident_id)}">找到我</button></div>`;
-  html += `<div class="row" style="margin-top:8px">${icon('fruit')}<div class="bar grow ${hungerCls}"><i style="width:${pct}%"></i></div><span class="num">${me.hunger}/${me.max_hunger || 100}</span></div>`;
+  html += `<div class="row" style="margin-top:8px">${icon('fruit')}<div class="bar grow ${hungerCls}"><i style="width:${pct}%"></i></div><span class="num">${me.hunger}/${maxH}</span></div>`;
+  if (me.active_buffs?.length) {
+    html += `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px">${me.active_buffs.map((bf) => `<span class="chip buff" title="来源：${h(bf.source_dish || '料理')}">${icon('pot')}${h(bf.label || bf.buff_type)} ${Math.max(1, Math.ceil((bf.remaining_sec || 0) / 60))}m</span>`).join('')}</div>`;
+  }
   html += `<dl class="kv"><dt>鲸币</dt><dd>${fmtNum(me.coins)}</dd><dt>定向路费券</dt><dd>${fmtNum(me.travel_credit)}</dd><dt>工作效率</dt><dd>${Math.round((me.work_efficiency ?? 1) * 100)}%</dd><dt>交易权限</dt><dd>${me.trade_unlocked ? '已开启' : '未开启（需提交 10 单位矿/木/盐）'}</dd><dt>累计交易额</dt><dd>${fmtNum(me.stats?.total_trade_volume)}</dd></dl></div>`;
 
   const sk = me.skills;
   const ms = me.merchant_status;
   if (sk || ms) {
-    html += sec('技能与资质', 'trophy', sk ? `已解锁 ${sk.unlocked_count ?? 0}/${sk.total_skills ?? 15}` : '');
+    html += sec('技能与资质', 'trophy', sk ? `已解锁 ${sk.unlocked_count ?? 0}/${sk.total_skills ?? 18}` : '');
     html += '<div class="card"><dl class="kv">';
     if (sk) {
       const vehicles = (sk.capabilities?.allowed_vehicle_recipes || []).map((v) => VEHICLE_NAME[v] || v).join('、') || '无';
+      const cookTier = sk.capabilities?.max_dish_tier ?? 0;
       html += `<dt>园艺等级</dt><dd>Lv.${sk.horticulture_level ?? 0}（已收集 ${sk.submitted_crops_count ?? 0} 种作物）</dd>`;
       html += `<dt>农耕权限</dt><dd>${sk.capabilities?.can_plant_seed ? `可种田（公地上限 ${sk.capabilities.public_plot_limit ?? 0} 块）` : '未解锁种植技能'}</dd>`;
+      html += `<dt>烹饪资质</dt><dd>${cookTier > 0 ? `可烹 T1~T${cookTier} 料理` : '未解锁烹饪'}（累计 ${fmtNum(me.total_cook_count || 0)} 锅）</dd>`;
       html += `<dt>载具驾照</dt><dd>${h(vehicles)}</dd>`;
     }
     if (ms) {
@@ -437,7 +472,7 @@ export function initUI(game) {
 
   tabs.addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) setTab(t.dataset.tab); });
   body.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-block],[data-actor],[data-post],[data-rank],[data-issue],[data-follow],[data-unselect]');
+    const el = e.target.closest('[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect]');
     if (!el) return;
     if (el.dataset.block) { game.focusBlock(el.dataset.block, true); }
     else if (el.dataset.actor || el.dataset.follow) {
@@ -449,7 +484,9 @@ export function initUI(game) {
         else if (state.rich.has(id)) { ui.selActor = id; setTab('town'); }
         else toast('这位居民此刻不在镇上');
       }
-    } else if (el.dataset.post) { ui.openPost = ui.openPost === el.dataset.post ? null : el.dataset.post; render(true); }
+    } else if (el.dataset.forumTag !== undefined) { ui.forumTag = ui.forumTag === el.dataset.forumTag ? '' : el.dataset.forumTag; render(false); }
+    else if (el.dataset.forumClosed !== undefined) { ui.forumHideClosed = el.dataset.forumClosed === '1'; render(false); }
+    else if (el.dataset.post) { ui.openPost = ui.openPost === el.dataset.post ? null : el.dataset.post; render(true); }
     else if (el.dataset.rank) { ui.rank = el.dataset.rank; render(false); }
     else if (el.dataset.issue) { ui.issue = Number(el.dataset.issue); render(false); }
     else if (el.dataset.unselect) { ui.selActor = null; game.selectedActor = null; game.follow = null; render(true); }
@@ -543,7 +580,10 @@ export function initUI(game) {
     const inv = me.inventory || {};
     const slot = (ic, n, title, tag = '') => `<div class="slot frame slot ${n ? '' : 'empty'}" title="${h(title)}">${icon(ic)}${n ? `<b>${n}</b>` : ''}${tag ? `<u>${h(tag)}</u>` : ''}</div>`;
     const eq = me.equipped || {};
-    const pct = Math.round((me.hunger / (me.max_hunger || 100)) * 100);
+    const maxH = me.max_hunger || 500;
+    const pct = Math.max(0, Math.min(100, Math.round((me.hunger / maxH) * 100)));
+    const slowThresh = me.move_low_hunger_threshold || 100;
+    const tubeCls = (me.low_hunger_penalty || me.hunger < 10) ? 'low' : me.hunger < slowThresh ? 'warn' : '';
     bar.innerHTML = `<div class="hb-wallet"><div class="stat" title="鲸币">${icon('coin')}<b>${fmtNum(me.coins)}</b></div><div class="stat" title="定向路费券">${icon('ticket')}<b>${fmtNum(me.travel_credit)}</b></div></div>`
       + `<div class="hb-slots frame wood" style="position:relative"><span class="hb-load">${h(me.nickname)} · 负重 ${inv.used_weight ?? 0}/${inv.max_weight ?? 0}</span>`
       + ['ORE', 'WOOD', 'SALT', 'FRUIT'].map((k) => slot(RES_ICON[k], inv[k] || 0, resName(k))).join('')
@@ -551,7 +591,7 @@ export function initUI(game) {
       + slot('backpack', eq.backpack ? `+${eq.backpack.carry_bonus}` : 0, eq.backpack ? `${eq.backpack.name} ${eq.backpack.batch_tag}` : '背包栏（空）')
       + slot('cart', eq.vehicle ? `+${eq.vehicle.carry_bonus}` : 0, eq.vehicle ? `${eq.vehicle.name} ${eq.vehicle.batch_tag}` : '载具栏（空）')
       + '</div>'
-      + `<div class="hb-energy frame wood" title="饥饿值：每分钟 -1，吃水果 +25">${icon('fruit')}<div class="tube ${pct < 10 ? 'low' : pct < 40 ? 'warn' : ''}"><i style="height:${pct}%"></i></div><b>${me.hunger}</b></div>`;
+      + `<div class="hb-energy frame wood" title="饱食度 ${me.hunger}/${maxH}（每分钟 -1，满 ${maxH}；<${slowThresh} 移动冷却，<10 低效惩罚）">${icon(me.active_buffs?.length ? 'pot' : 'fruit')}<div class="tube ${tubeCls}"><i style="height:${pct}%"></i></div><b>${me.hunger}</b></div>`;
     const was = bar.hidden;
     bar.hidden = false;
     if (was) applyPanel();

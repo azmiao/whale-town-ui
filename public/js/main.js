@@ -36,7 +36,10 @@ on('journal', ({ fresh, initial }) => {
       game.fx.float(me.x, me.y - 30, `${resName(r.resource)} +${r.gained}`, { color: '#c6f5a8', icon: { ORE: 'ore', WOOD: 'wood', SALT: 'salt', FRUIT: 'fruit' }[r.resource] });
     } else if (e.cmd === 'eat') {
       me.setEmote('heart', 3000);
-      game.fx.float(me.x, me.y - 30, `饥饿值 ${r.hunger_after}`, { color: '#ffd0d0', icon: 'fruit' });
+      game.fx.float(me.x, me.y - 30, `饱食度 ${r.hunger_after}`, { color: '#ffd0d0', icon: r.dish_code ? 'pot' : 'fruit' });
+    } else if (e.cmd === 'cook') {
+      game.fx.sparkle(me.x, me.y - 12, 18);
+      game.fx.float(me.x, me.y - 30, `${r.dish_name || r.dish_code || '料理'} ×${r.cooked_qty || 1}`, { color: '#ffe07a', icon: 'pot', life: 3.5 });
     } else if (e.cmd === 'craft' && r.item) {
       game.fx.sparkle(me.x, me.y - 12, 26);
       game.fx.float(me.x, me.y - 30, `${r.item.name} ${r.item.batch_tag || ''}`, { color: '#bfeaff', icon: 'hammer', life: 4, big: true });

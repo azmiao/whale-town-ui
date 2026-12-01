@@ -14,7 +14,7 @@ const AMBIENT_HIGH_CAP = { plaza: 16, market: 12, port: 12 };
 const TOLL_COL = ['#4f9a43', '#d99a2b', '#c8473a'];
 const TOLL_PILL = ['畅', '忙', '堵'];
 const TOLL_LABEL = ['畅通', '繁忙', '拥堵'];
-const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊' };
+const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊', KITCHEN: '烹饪厨房' };
 const FONT = '"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif';
 
 function makeMistSprites() {
@@ -333,11 +333,14 @@ export class Game {
         const lr = this.localRoadFor(t.gate.a, t.gate.b);
         const exactToll = lr?.toll ?? r.toll;
         const crossings = lr?.total_crossings ?? r.total_crossings ?? 0;
+        const roadName = lr?.road_name || r.road_name || null;
+        const namedBy = lr?.named_by_nickname || r.named_by_nickname || null;
         const tier = exactToll != null ? tollTier(exactToll) : roadTier(r);
+        const nameInfo = roadName && namedBy ? ` · ${namedBy}大修冠名` : '';
         const roadSub = exactToll != null
-          ? `路费 ${exactToll} · ${TOLL_LABEL[tier]} · 累计通行 ${crossings} 次${lr ? '（脚下实时视野）' : ''}`
-          : `路况 ${tier < 0 ? '预热中' : TOLL_LABEL[tier]} · 累计通行 ${crossings} 次（反作弊隐藏实时路费）`;
-        tip = { title: `${A.name} ⇄ ${B.name}`, sub: roadSub, kind: 'gate' };
+          ? `路费 ${exactToll} · ${TOLL_LABEL[tier]} · 累计通行 ${crossings} 次${nameInfo}${lr ? '（脚下实时视野）' : ''}`
+          : `路况 ${tier < 0 ? '预热中' : TOLL_LABEL[tier]} · 累计通行 ${crossings} 次${nameInfo}（反作弊隐藏实时路费）`;
+        tip = { title: roadName ? `★ ${roadName}（${A.name} ⇄ ${B.name}）` : `${A.name} ⇄ ${B.name}`, sub: roadSub, kind: 'gate' };
       } else if (t?.merchant) {
         const m = t.merchant.data;
         tip = { title: `公开行商 · ${m.merchant_name}`, sub: `收购 ${m.item_name} ×${m.quantity} · 第 ${m.round_no} 轮 · ${m.status}`, kind: 'merchant' };
@@ -1189,7 +1192,7 @@ export class Game {
       }
     }
 
-    // toll chips at every gate
+    // toll chips at every gate (with custom road-name signboard when named via large repair)
     if (zoom >= 0.5) {
       const size = clamp(Math.round(9 + zoom * 1.6), 10, 14);
       for (const gte of world.gates) {
@@ -1198,10 +1201,15 @@ export class Game {
         const r = gte.road;
         const lr = this.localRoadFor(gte.a, gte.b);
         const exactToll = lr?.toll ?? r.toll;
+        const roadName = lr?.road_name || r.road_name || null;
         const tier = exactToll != null ? tollTier(exactToll) : roadTier(r);
-        const text = exactToll != null ? String(exactToll) : (tier < 0 ? '…' : TOLL_PILL[tier]);
+        const baseText = exactToll != null ? String(exactToll) : (tier < 0 ? '…' : TOLL_PILL[tier]);
+        const text = roadName ? `★${baseText}` : baseText;
         const bg = tier < 0 ? '#7a756c' : TOLL_COL[tier];
-        this.plate(ctx, sx, sy, text, { bg, fg: '#ffffff', size, border: '#2a1d14' });
+        this.plate(ctx, sx, sy, text, { bg, fg: '#ffffff', size, border: roadName ? '#f4c53c' : '#2a1d14' });
+        if (roadName && zoom >= 1.15) {
+          this.plate(ctx, sx, sy + size + 9, truncate(roadName, 10), { size: Math.max(9, size - 2), bg: '#fff3cf', fg: '#5a3113', border: '#8a5a3a' });
+        }
       }
     }
 

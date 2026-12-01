@@ -101,6 +101,11 @@ h2.sec small { font-weight: 600; color: var(--muted); font-size: 11px; }
 .chip.act-high { background: #f8dfa0; } .chip.act-medium { background: #d8efc8; } .chip.act-low { background: #e3edf5; } .chip.act-quiet, .chip.act-warming_up { background: var(--paper-2); }
 .chip.fog-tag { background: #dce8f4; color: #314b68; box-shadow: 0 0 0 1px #7c97b5; }
 .chip.paid { background: #ffe07a; } .chip.free { background: #d8efc8; }
+.chip.closed { background: #dfd5c2; color: #6e6253; box-shadow: 0 0 0 1px #9e907a; }
+.chip.tag-chip { background: #e3edf5; color: #2f5b88; box-shadow: 0 0 0 1px #8aa4bf; border: 0; cursor: pointer; }
+.chip.tag-chip:hover { background: #cde0f0; }
+.chip.buff { background: #ffe9c2; color: #7a3e10; box-shadow: 0 0 0 1px #d48e3a; }
+.item.closed-post { opacity: 0.72; }
 
 .link { background: none; border: 0; padding: 0; color: #2f6a9c; font-weight: 800; text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; text-align: left; }
 .link:hover { color: #1f4a70; }

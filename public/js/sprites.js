@@ -338,6 +338,23 @@ const BUILDERS = {
       return { lights };
     }, { meta: { smoke: { x: 37, y: 0 } } });
   },
+  KITCHEN() {
+    return spr(50, 50, (g) => {
+      R(g, P.roofRedD, 8, 2, 8, 18); R(g, P.roofRed, 8, 2, 6, 18); R(g, P.roofRedL, 8, 2, 6, 1); R(g, P.ink, 7, 1, 10, 1);
+      for (let r = 5; r < 18; r += 4) R(g, P.roofRedD, 8, r, 6, 1);
+      const lights = house(g, 4, 8, 40, 16, 24, {
+        roof: 'red', wall: P.cream, wallD: P.creamD, timber: 14,
+        doorX: 6, doorW: 8, doorH: 12, windows: [[24, 8, '#ffd27a']],
+      });
+      awning(g, 22, 27, 18, 4, P.orange);
+      R(g, P.stoneD, 32, 41, 10, 5); R(g, '#ff8a2a', 34, 42, 6, 3); R(g, '#ffd27a', 35, 43, 4, 2);
+      R(g, P.ink2, 33, 36, 8, 5); R(g, '#525864', 34, 37, 5, 3); R(g, P.stoneL, 35, 37, 2, 1);
+      R(g, P.ink, 31, 38, 2, 1); R(g, P.ink, 41, 38, 2, 1);
+      R(g, P.woodDD, 17, 30, 1, 3); R(g, P.cream, 14, 33, 8, 7); R(g, P.woodDD, 14, 33, 8, 1); R(g, P.woodDD, 14, 39, 8, 1);
+      R(g, P.orange, 15, 36, 6, 2); R(g, P.ink2, 16, 38, 4, 1); R(g, P.white, 16, 34, 1, 1); R(g, P.white, 19, 34, 1, 1);
+      return { lights };
+    }, { meta: { smoke: { x: 11, y: 0 } } });
+  },
   TRADE_POST() {
     return spr(36, 42, (g) => {
       R(g, P.woodDD, 30, 6, 2, 34);
@@ -776,6 +793,7 @@ const ICONS = {
   sprout: ['............', '..kkk..kkk..', '.knnnkknnNk.', '.knnnnnnnNk.', '..knnnNNNk..', '...kkkNkk...', '.....kNk....', '.....kNk....', '..kkkkTkkkk.', '.kTtTtttTtTk', '..kkkkkkkkk.'],
   sun: ['.....g......', '.g...g...g..', '..g.....g...', '....kkkk....', '...kLLggk...', 'gg.kLgggk.gg', '...kggggk...', '...kgggGk...', '....kkkk....', '..g.....g...', '.g...g...g..'],
   moon: ['............', '....kkkk....', '...kSSSk....', '..kSSSk.....', '.kSSSk......', '.kSSsk......', '.kSSsk....k.', '.kSsssk..kk.', '..kssskkksk.', '...kssssssk.', '....kkkkkk..'],
+  pot: ['...w..w.....', '....w..w....', '..kkkkkkkk..', '.kssssssssk.', 'kkSSSSSSSSkk', 'kskkkkkkkksk', '.kssSSssssk.', '.kssssssssk.', '..kssssssk..', '...koorrk...', '..kkkkkkkk..'],
 };
 
 /* ------------------------------------------------------------- registry */
