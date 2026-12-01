@@ -38,9 +38,19 @@ export function fallbackOverview() {
   return { town: { name: '鲸鲸小镇', grid_dim: 5 }, blocks, roads, summary: {}, top_batches: [] };
 }
 
-export function kindOf(block) {
-  const outer = block.x === 0 || block.y === 0 || block.x === GRID - 1 || block.y === GRID - 1;
+export function gridDimOf(overview) {
+  const fromTown = Number(overview?.town?.grid_dim);
+  if (Number.isInteger(fromTown) && fromTown >= 1 && fromTown <= 15) return fromTown;
+  let m = 0;
+  for (const b of overview?.blocks || []) m = Math.max(m, (b.x ?? 0) + 1, (b.y ?? 0) + 1);
+  return m >= 1 ? m : GRID;
+}
+
+export function kindOf(block, grid = GRID) {
   const name = block.name || '';
+  const outer = grid >= 5
+    ? (block.x === 0 || block.y === 0 || block.x === grid - 1 || block.y === grid - 1)
+    : /深|巨|晶盐海|丰产/.test(name);
   switch (block.specialty) {
     case 'ORE': return outer ? 'mineDeep' : 'mine';
     case 'WOOD': return outer ? 'forestDeep' : 'forest';
@@ -48,11 +58,13 @@ export function kindOf(block) {
     case 'FRUIT': return outer ? 'orchardRich' : 'orchard';
     default:
   }
-  if (/广场/.test(name) || block.block_id === '2,2') return 'plaza';
+  if (/广场/.test(name)) return 'plaza';
   if (/集市/.test(name)) return 'market';
-  if (/大港/.test(name)) return 'port';
+  if (/大港|港口/.test(name)) return 'port';
   if (/驿站|自由港/.test(name)) return 'station';
   if (/新手街/.test(name)) return 'street';
+  const mid = Math.floor(grid / 2);
+  if (block.x === mid && block.y === mid) return 'plaza';
   return 'wild';
 }
 
@@ -61,13 +73,33 @@ export const KIND_LABEL = {
   mine: '浅层矿区', mineDeep: '深层矿脉', forest: '浅层林场', forestDeep: '原始巨林', salt: '盐田', saltSea: '晶盐海', orchard: '果园', orchardRich: '丰产果园',
 };
 
-export const tollTier = (toll) => (toll <= 15 ? 0 : toll <= 35 ? 1 : 2);
+export const TOLL_TIER_BY_KEY = { LOW: 0, MEDIUM: 1, HIGH: 2, UNKNOWN: -1 };
+export const ACTIVITY_SCORE = { HIGH: 4, MEDIUM: 3, LOW: 2, QUIET: 1, WARMING_UP: 0 };
+
+// Returns 0 (LOW/畅通), 1 (MEDIUM/繁忙), 2 (HIGH/拥堵), or -1 (UNKNOWN/预热中).
+export function roadTier(road) {
+  if (road == null) return 0;
+  if (typeof road === 'number') return road <= 15 ? 0 : road <= 35 ? 1 : 2;
+  if (typeof road === 'string') return TOLL_TIER_BY_KEY[road] ?? -1;
+  if (road.toll != null && !Number.isNaN(Number(road.toll))) {
+    const n = Number(road.toll);
+    return n <= 15 ? 0 : n <= 35 ? 1 : 2;
+  }
+  if (road.toll_tier != null) return TOLL_TIER_BY_KEY[road.toll_tier] ?? -1;
+  return -1;
+}
+
+export const tollTier = (tollOrRoad) => {
+  const t = roadTier(tollOrRoad);
+  return t < 0 ? 1 : t;
+};
 
 // A compact signature: when it changes the static world must be rebuilt.
 export function worldSignature(overview) {
-  const b = overview.blocks.map((x) => `${x.block_id}:${x.specialty || ''}:${Object.entries(x.buildings || {}).sort().map(([k, v]) => k[0] + k[1] + v).join('')}`).join('|');
-  const r = overview.roads.map((x) => tollTier(x.toll)).join('');
-  return `${b}#${r}`;
+  const g = gridDimOf(overview);
+  const b = overview.blocks.map((x) => `${x.block_id}:${x.name || ''}:${x.specialty || ''}:${Object.entries(x.buildings || {}).sort().map(([k, v]) => k[0] + k[1] + v).join('')}`).join('|');
+  const r = overview.roads.map((x) => tollTier(x)).join('');
+  return `${g}:${b}#${r}`;
 }
 
 const BASE = {
@@ -84,25 +116,29 @@ const PORT_LOTS = [[6, 0], [3, 0], [0, 0], [0, 3], [3, 3], [6, 3], [0, 9], [3, 6
 const BUILD_ORDER = ['WORKSHOP', 'TRADE_POST', 'WAREHOUSE', 'RELAY_BEACON'];
 
 export function generateWorld(overview) {
-  const tiles = new Uint8Array(WT * HT);
-  const occ = new Uint8Array(WT * HT);
-  const road = new Uint8Array(WT * HT); // 0 none, else tier+1
+  const grid = gridDimOf(overview);
+  const wt = grid * BW + MARGIN * 2;
+  const ht = grid * BH + MARGIN * 2;
+  const width = wt * TILE, height = ht * TILE;
+  const tiles = new Uint8Array(wt * ht);
+  const occ = new Uint8Array(wt * ht);
+  const road = new Uint8Array(wt * ht); // 0 none, else tier+1
   const objects = [];
   const blocks = {};
   const gates = [];
-  const idx = (tx, ty) => ty * WT + tx;
-  const inB = (tx, ty) => tx >= 0 && ty >= 0 && tx < WT && ty < HT;
+  const idx = (tx, ty) => ty * wt + tx;
+  const inB = (tx, ty) => tx >= 0 && ty >= 0 && tx < wt && ty < ht;
 
-  const RX0 = MARGIN, RY0 = MARGIN, RX1 = MARGIN + GRID * BW - 1, RY1 = MARGIN + GRID * BH - 1;
+  const RX0 = MARGIN, RY0 = MARGIN, RX1 = MARGIN + grid * BW - 1, RY1 = MARGIN + grid * BH - 1;
 
   for (const raw of overview.blocks) {
     const b = {
-      id: raw.block_id, x: raw.x, y: raw.y, name: raw.name, specialty: raw.specialty, kind: kindOf(raw),
+      id: raw.block_id, x: raw.x, y: raw.y, name: raw.name, specialty: raw.specialty, kind: kindOf(raw, grid),
       tx0: MARGIN + raw.x * BW, ty0: MARGIN + raw.y * BH,
       buildings: raw.buildings || {}, work: [], poi: [], walkables: [], roadTiles: [], overflow: 0, resNodes: [],
     };
     b.cx = (b.tx0 + 10) * TILE; b.cy = (b.ty0 + 8) * TILE;
-    b.outer = b.x === 0 || b.y === 0 || b.x === GRID - 1 || b.y === GRID - 1;
+    b.outer = b.x === 0 || b.y === 0 || b.x === grid - 1 || b.y === grid - 1;
     blocks[b.id] = b;
   }
   const blockAt = (bx, by) => blocks[`${bx},${by}`];
@@ -110,8 +146,8 @@ export function generateWorld(overview) {
   const saltSea = Object.values(blocks).find((b) => b.kind === 'saltSea');
 
   /* ---- 1. land mask + base biome ------------------------------------ */
-  for (let ty = 0; ty < HT; ty++) {
-    for (let tx = 0; tx < WT; tx++) {
+  for (let ty = 0; ty < ht; ty++) {
+    for (let tx = 0; tx < wt; tx++) {
       const dOut = Math.max(RX0 - tx, tx - RX1, RY0 - ty, ty - RY1);
       const n = noise2(tx * 0.21, ty * 0.21, 7);
       let t;
@@ -121,7 +157,7 @@ export function generateWorld(overview) {
       } else {
         const jx = tx + (noise2(tx * 0.33, ty * 0.33, 11) - 0.5) * 3.4;
         const jy = ty + (noise2(tx * 0.33 + 40, ty * 0.33 + 40, 12) - 0.5) * 3.4;
-        const b = blockAt(clamp(Math.floor((jx - MARGIN) / BW), 0, GRID - 1), clamp(Math.floor((jy - MARGIN) / BH), 0, GRID - 1));
+        const b = blockAt(clamp(Math.floor((jx - MARGIN) / BW), 0, grid - 1), clamp(Math.floor((jy - MARGIN) / BH), 0, grid - 1));
         t = b ? BASE[b.kind] : T.GRASS;
         if (b && b.kind === 'mine') t = noise2(tx * 0.28, ty * 0.28, 21) > 0.5 ? T.ROCK : T.GRASS;
         if (b && b.kind === 'salt') t = noise2(tx * 0.3, ty * 0.3, 22) > 0.52 ? T.SALT : T.SAND;
@@ -164,9 +200,9 @@ export function generateWorld(overview) {
     if (b.kind === 'station') {
       // free ports on the island edge get a small jetty
       if (b.x === 0) fillL(b, -6, 7, 6, 2, T.PLANK);
-      if (b.x === GRID - 1) fillL(b, BW, 7, 6, 2, T.PLANK);
+      if (b.x === grid - 1) fillL(b, BW, 7, 6, 2, T.PLANK);
       if (b.y === 0) fillL(b, 9, -6, 2, 6, T.PLANK);
-      if (b.y === GRID - 1) fillL(b, 9, BH, 2, 6, T.PLANK);
+      if (b.y === grid - 1) fillL(b, 9, BH, 2, 6, T.PLANK);
     }
   }
 
@@ -182,7 +218,7 @@ export function generateWorld(overview) {
   for (const r of overview.roads) {
     const a = blocks[r.block_a], b = blocks[r.block_b];
     if (!a || !b) continue;
-    const tier = tollTier(r.toll);
+    const tier = tollTier(r);
     const [p, q] = a.x + a.y <= b.x + b.y ? [a, b] : [b, a];
     if (p.y === q.y) {
       for (let tx = p.tx0 + 9; tx <= q.tx0 + 10; tx++) { paint(tx, p.ty0 + 7, tier); paint(tx, p.ty0 + 8, tier); }
@@ -196,9 +232,9 @@ export function generateWorld(overview) {
   for (const b of Object.values(blocks)) {
     if (b.kind === 'station') {
       if (b.x === 0) for (let lx = 0; lx <= 9; lx++) { paint(b.tx0 + lx, b.ty0 + 7, 1); paint(b.tx0 + lx, b.ty0 + 8, 1); }
-      if (b.x === GRID - 1) for (let lx = 10; lx < BW; lx++) { paint(b.tx0 + lx, b.ty0 + 7, 1); paint(b.tx0 + lx, b.ty0 + 8, 1); }
+      if (b.x === grid - 1) for (let lx = 10; lx < BW; lx++) { paint(b.tx0 + lx, b.ty0 + 7, 1); paint(b.tx0 + lx, b.ty0 + 8, 1); }
       if (b.y === 0) for (let ly = 0; ly <= 7; ly++) { paint(b.tx0 + 9, b.ty0 + ly, 1); paint(b.tx0 + 10, b.ty0 + ly, 1); }
-      if (b.y === GRID - 1) for (let ly = 8; ly < BH; ly++) { paint(b.tx0 + 9, b.ty0 + ly, 1); paint(b.tx0 + 10, b.ty0 + ly, 1); }
+      if (b.y === grid - 1) for (let ly = 8; ly < BH; ly++) { paint(b.tx0 + 9, b.ty0 + ly, 1); paint(b.tx0 + 10, b.ty0 + ly, 1); }
     }
     if (b.kind === 'port') {
       for (let lx = 10; lx <= 15; lx++) { paint(b.tx0 + lx, b.ty0 + 7, 0); paint(b.tx0 + lx, b.ty0 + 8, 0); }
@@ -394,9 +430,9 @@ export function generateWorld(overview) {
         tryL(b, 'lamp', 0, 8, 6); tryL(b, 'lamp', 0, 11, 9); tryL(b, 'bench', 0, 13, 10, 2, 1, { poi: true });
         b.poi.push({ tx: b.tx0 + 4, ty: b.ty0 + 12 }, { tx: b.tx0 + 5, ty: b.ty0 + 11 });
         if (b.x === 0) decor(b, 'boat', 0, -5.4 * TILE, 6.8 * TILE, { anim: 'bob' });
-        if (b.x === GRID - 1) decor(b, 'boat', 1, (BW + 5.2) * TILE, 6.8 * TILE, { anim: 'bob' });
+        if (b.x === grid - 1) decor(b, 'boat', 1, (BW + 5.2) * TILE, 6.8 * TILE, { anim: 'bob' });
         if (b.y === 0) decor(b, 'boat', 1, 11.9 * TILE, -4.2 * TILE, { anim: 'bob' });
-        if (b.y === GRID - 1) decor(b, 'boat', 0, 11.9 * TILE, (BH + 4.8) * TILE, { anim: 'bob' });
+        if (b.y === grid - 1) decor(b, 'boat', 0, 11.9 * TILE, (BH + 4.8) * TILE, { anim: 'bob' });
         scatter(b, rand, 9, anyTree, { gap: 1 });
         scatter(b, rand, 5, (r) => ['bush', Math.floor(r() * 3)], { gap: 0 });
         break;
@@ -431,8 +467,8 @@ export function generateWorld(overview) {
   }
 
   /* ---- 5. walk grid + spots ------------------------------------------ */
-  const walk = new Uint8Array(WT * HT);
-  for (let ty = 0; ty < HT; ty++) for (let tx = 0; tx < WT; tx++) {
+  const walk = new Uint8Array(wt * ht);
+  for (let ty = 0; ty < ht; ty++) for (let tx = 0; tx < wt; tx++) {
     const t = tiles[idx(tx, ty)];
     walk[idx(tx, ty)] = !occ[idx(tx, ty)] && (!isWater(t)) ? 1 : 0;
   }
@@ -453,7 +489,7 @@ export function generateWorld(overview) {
   }
 
   objects.sort((a, b2) => a.y - b2.y);
-  return { tiles, occ, road, walk, objects, blocks, gates, canWalk, idx, signature: worldSignature(overview) };
+  return { tiles, occ, road, walk, objects, blocks, gates, canWalk, idx, grid, wt, ht, width, height, signature: worldSignature(overview) };
 }
 
 /* ====================================================================== */
@@ -566,7 +602,8 @@ function drawBase(g, t, X, Y, tx, ty, frame) {
 }
 
 function drawEdges(g, world, t, X, Y, tx, ty, frame) {
-  const at = (x, y) => (x < 0 || y < 0 || x >= WT || y >= HT ? T.DEEP : world.tiles[y * WT + x]);
+  const { wt, ht } = world;
+  const at = (x, y) => (x < 0 || y < 0 || x >= wt || y >= ht ? T.DEEP : world.tiles[y * wt + x]);
   const sides = [[0, -1], [1, 0], [0, 1], [-1, 0]];
   // strip(side, depth) -> rect along that edge
   const strip = (s, i, d, len = 1) => (s === 0 ? [X + i, Y + d, len, 1] : s === 2 ? [X + i, Y + TILE - 1 - d, len, 1] : s === 3 ? [X + d, Y + i, 1, len] : [X + TILE - 1 - d, Y + i, 1, len]);
@@ -640,20 +677,21 @@ function drawEdges(g, world, t, X, Y, tx, ty, frame) {
 
 // Returns two canvases (water animation frames) with identical land.
 export function bakeTerrain(world) {
+  const { wt, ht, width, height } = world;
   const frames = [];
   for (let frame = 0; frame < 2; frame++) {
-    const c = makeCanvas(WORLD_W, WORLD_H), g = c.getContext('2d');
+    const c = makeCanvas(width, height), g = c.getContext('2d');
     if (frame === 1) {
       g.drawImage(frames[0], 0, 0);
-      for (let ty = 0; ty < HT; ty++) for (let tx = 0; tx < WT; tx++) {
-        const t = world.tiles[ty * WT + tx];
+      for (let ty = 0; ty < ht; ty++) for (let tx = 0; tx < wt; tx++) {
+        const t = world.tiles[ty * wt + tx];
         if (!isWater(t)) continue;
         drawBase(g, t, tx * TILE, ty * TILE, tx, ty, 1);
         drawEdges(g, world, t, tx * TILE, ty * TILE, tx, ty, 1);
       }
     } else {
-      for (let ty = 0; ty < HT; ty++) for (let tx = 0; tx < WT; tx++) drawBase(g, world.tiles[ty * WT + tx], tx * TILE, ty * TILE, tx, ty, 0);
-      for (let ty = 0; ty < HT; ty++) for (let tx = 0; tx < WT; tx++) drawEdges(g, world, world.tiles[ty * WT + tx], tx * TILE, ty * TILE, tx, ty, 0);
+      for (let ty = 0; ty < ht; ty++) for (let tx = 0; tx < wt; tx++) drawBase(g, world.tiles[ty * wt + tx], tx * TILE, ty * TILE, tx, ty, 0);
+      for (let ty = 0; ty < ht; ty++) for (let tx = 0; tx < wt; tx++) drawEdges(g, world, world.tiles[ty * wt + tx], tx * TILE, ty * TILE, tx, ty, 0);
       // soft contact shadows for everything that stands on the ground
       g.fillStyle = 'rgba(30,40,20,0.22)';
       for (const o of world.objects) {
@@ -674,11 +712,19 @@ export function bakeTerrain(world) {
 /*  Path finding (8-direction BFS inside a tile rectangle)                 */
 /* ====================================================================== */
 
-const stamp = new Uint32Array(WT * HT);
-const prev = new Int32Array(WT * HT);
-const queue = new Int32Array(WT * HT);
+let stamp = new Uint32Array(0);
+let prev = new Int32Array(0);
+let queue = new Int32Array(0);
 let stampN = 0;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+function ensurePathBuf(n) {
+  if (stamp.length >= n) return;
+  stamp = new Uint32Array(n);
+  prev = new Int32Array(n);
+  queue = new Int32Array(n);
+  stampN = 0;
+}
 
 export function nearestWalkable(world, tx, ty, radius = 6) {
   if (world.canWalk(tx, ty)) return [tx, ty];
@@ -694,46 +740,48 @@ export function nearestWalkable(world, tx, ty, radius = 6) {
 export function findPath(world, sx, sy, gx, gy, bounds) {
   const start = nearestWalkable(world, sx, sy), goal = nearestWalkable(world, gx, gy);
   if (!start || !goal) return null;
-  const [x0, y0, x1, y1] = bounds || [0, 0, WT - 1, HT - 1];
+  const { wt, ht } = world;
+  ensurePathBuf(wt * ht);
+  const [x0, y0, x1, y1] = bounds || [0, 0, wt - 1, ht - 1];
   stampN++;
   let head = 0, tail = 0;
-  const s = start[1] * WT + start[0], gI = goal[1] * WT + goal[0];
+  const s = start[1] * wt + start[0], gI = goal[1] * wt + goal[0];
   stamp[s] = stampN; prev[s] = -1; queue[tail++] = s;
   let found = s === gI;
   while (head < tail && !found) {
     const cur = queue[head++];
-    const cx = cur % WT, cy = (cur / WT) | 0;
+    const cx = cur % wt, cy = (cur / wt) | 0;
     for (let d = 0; d < 8; d++) {
       const nx = cx + DIRS[d][0], ny = cy + DIRS[d][1];
       if (nx < x0 || ny < y0 || nx > x1 || ny > y1) continue;
-      const ni = ny * WT + nx;
+      const ni = ny * wt + nx;
       if (stamp[ni] === stampN || !world.walk[ni]) continue;
-      if (d >= 4 && (!world.walk[cy * WT + nx] || !world.walk[ny * WT + cx])) continue; // no corner cutting
+      if (d >= 4 && (!world.walk[cy * wt + nx] || !world.walk[ny * wt + cx])) continue; // no corner cutting
       stamp[ni] = stampN; prev[ni] = cur; queue[tail++] = ni;
       if (ni === gI) { found = true; break; }
     }
   }
   if (!found) return null;
   const path = [];
-  for (let c = gI; c !== -1; c = prev[c]) path.push([c % WT, (c / WT) | 0]);
+  for (let c = gI; c !== -1; c = prev[c]) path.push([c % wt, (c / wt) | 0]);
   path.reverse();
   return path;
 }
 
 export function blockBounds(world, ids, pad = 1) {
-  let x0 = WT, y0 = HT, x1 = 0, y1 = 0;
+  let x0 = world.wt, y0 = world.ht, x1 = 0, y1 = 0;
   for (const id of ids) {
     const b = world.blocks[id];
     if (!b) continue;
     x0 = Math.min(x0, b.tx0 - pad); y0 = Math.min(y0, b.ty0 - pad);
     x1 = Math.max(x1, b.tx0 + BW - 1 + pad); y1 = Math.max(y1, b.ty0 + BH - 1 + pad);
   }
-  return [Math.max(0, x0), Math.max(0, y0), Math.min(WT - 1, x1), Math.min(HT - 1, y1)];
+  return [Math.max(0, x0), Math.max(0, y0), Math.min(world.wt - 1, x1), Math.min(world.ht - 1, y1)];
 }
 
 export function blockIdAtPixel(world, wx, wy) {
   const bx = Math.floor((wx / TILE - MARGIN) / BW), by = Math.floor((wy / TILE - MARGIN) / BH);
-  if (bx < 0 || by < 0 || bx >= GRID || by >= GRID) return null;
+  if (bx < 0 || by < 0 || bx >= world.grid || by >= world.grid) return null;
   const id = `${bx},${by}`;
   return world.blocks[id] ? id : null;
 }

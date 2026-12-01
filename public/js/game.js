@@ -1,7 +1,7 @@
 // The living map: camera, input, actors, event animations and rendering.
 import { state, refreshOverviewSoon } from './store.js';
 import { clamp, hashStr, truncate } from './util.js';
-import { generateWorld, bakeTerrain, worldSignature, tollTier, blockIdAtPixel, nearestWalkable, TILE, BW, BH, GRID, WORLD_W, WORLD_H } from './world.js';
+import { generateWorld, bakeTerrain, worldSignature, roadTier, tollTier, blockIdAtPixel, nearestWalkable, TILE, BW, BH, WORLD_W, WORLD_H } from './world.js';
 import { Actor, Effects } from './actors.js';
 import { sprite, makeCanvas, iconCanvas, whaleSprite, cropSprite, bedSprite, CROP_CODES } from './sprites.js';
 import { eventPeople, eventRoad, transferSummary } from './events.js';
@@ -9,7 +9,11 @@ import { eventPeople, eventRoad, transferSummary } from './events.js';
 const SEA = '#2b72b8';
 const CAP = { plaza: 46, market: 28, port: 24 };
 const DEFAULT_CAP = 22;
+const AMBIENT_COUNT = { HIGH: 10, MEDIUM: 6, LOW: 2, QUIET: 0, WARMING_UP: 0 };
+const AMBIENT_HIGH_CAP = { plaza: 16, market: 12, port: 12 };
 const TOLL_COL = ['#4f9a43', '#d99a2b', '#c8473a'];
+const TOLL_PILL = ['畅', '忙', '堵'];
+const TOLL_LABEL = ['畅通', '繁忙', '拥堵'];
 const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊' };
 const FONT = '"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif';
 
@@ -24,6 +28,7 @@ export class Game {
     this.tgt = { ...this.cam };
     this.insetRight = 0;
     this.insetBottom = 0;
+    this.insetTop = 0;
     this.levels = [0.6, 1, 2, 3];
     this.world = null;
     this.terrain = null;
@@ -37,6 +42,7 @@ export class Game {
     this.lightMode = 'auto';
     this.recent = new Map(); // resident id -> last event time (priority for the visible cap)
     this.plots = new Map(); // farm plots learned from events + per-block counts
+    this.merchants = new Map(); // block_id -> public merchant marker on map
     this.sparkT = 0;
     this.whale = { s: 0.12, phase: 'under', timer: 5, flip: false, spoutT: 0 };
     this.smokeT = 0;
@@ -65,21 +71,25 @@ export class Game {
     this.computeLevels();
   }
 
-  setInsets(right, bottom = 0) {
-    this.insetRight = right; this.insetBottom = bottom;
+  get worldW() { return this.world?.width || WORLD_W; }
+  get worldH() { return this.world?.height || WORLD_H; }
+
+  setInsets(right, bottom = 0, top = 0) {
+    this.insetRight = right; this.insetBottom = bottom; this.insetTop = top;
     this.computeLevels();
   }
 
   computeLevels() {
     const wasFit = this.fitZoom && Math.abs(this.tgt.zoom - this.fitZoom) < 0.01;
-    const availW = Math.max(200, this.cssW - this.insetRight), availH = Math.max(200, this.cssH - this.insetBottom);
-    this.fitZoom = Math.min(availW / WORLD_W, availH / WORLD_H) * 0.99;
+    const availW = Math.max(200, this.cssW - this.insetRight);
+    const availH = Math.max(200, this.cssH - this.insetBottom - this.insetTop);
+    this.fitZoom = Math.min(availW / this.worldW, availH / this.worldH) * 0.99;
     const steps = [1, 2, 3, 4, 5, 6, 8, 10].map((k) => k / this.dpr).filter((z) => z > this.fitZoom * 1.12 && z <= 5.01);
     this.levels = [this.fitZoom, ...steps];
     if (wasFit || !this.started) this.fit(true);
   }
 
-  center() { return [(this.cssW - this.insetRight) / 2, (this.cssH - this.insetBottom) / 2]; }
+  center() { return [(this.cssW - this.insetRight) / 2, this.insetTop + (this.cssH - this.insetBottom - this.insetTop) / 2]; }
 
   screenToWorld(sx, sy, cam = this.cam) {
     const [cx, cy] = this.center();
@@ -93,7 +103,7 @@ export class Game {
 
   fit(instant = false) {
     this.follow = null;
-    this.tgt = { x: WORLD_W / 2, y: WORLD_H / 2, zoom: this.fitZoom };
+    this.tgt = { x: this.worldW / 2, y: this.worldH / 2, zoom: this.fitZoom };
     if (instant) this.cam = { ...this.tgt };
     this.started = true;
   }
@@ -108,13 +118,13 @@ export class Game {
     const ax = sx ?? cx, ay = sy ?? cy;
     const [wx, wy] = this.screenToWorld(ax, ay, this.tgt);
     this.tgt.zoom = next;
-    if (next === this.fitZoom) { this.tgt.x = WORLD_W / 2; this.tgt.y = WORLD_H / 2; this.follow = null; }
+    if (next === this.fitZoom) { this.tgt.x = this.worldW / 2; this.tgt.y = this.worldH / 2; this.follow = null; }
     else if (!this.follow) { this.tgt.x = wx - (ax - cx) / next; this.tgt.y = wy - (ay - cy) / next; }
     this.clampTarget();
   }
 
   clampTarget() {
-    this.tgt.x = clamp(this.tgt.x, 0, WORLD_W); this.tgt.y = clamp(this.tgt.y, 0, WORLD_H);
+    this.tgt.x = clamp(this.tgt.x, 0, this.worldW); this.tgt.y = clamp(this.tgt.y, 0, this.worldH);
   }
 
   focusBlock(id, zoomIn = true) {
@@ -124,7 +134,7 @@ export class Game {
     this.selectedBlock = id;
     this.tgt.x = b.cx; this.tgt.y = b.cy;
     if (zoomIn) {
-      const want = Math.min((this.cssW - this.insetRight) / (BW * TILE + 40), (this.cssH - this.insetBottom) / (BH * TILE + 60));
+      const want = Math.min((this.cssW - this.insetRight) / (BW * TILE + 40), (this.cssH - this.insetBottom - this.insetTop) / (BH * TILE + 60));
       const fitting = this.levels.filter((z) => z <= want);
       this.tgt.zoom = fitting.length ? fitting[fitting.length - 1] : this.levels[0];
       if (this.tgt.zoom === this.fitZoom && this.levels[1]) this.tgt.zoom = this.levels[1];
@@ -132,9 +142,21 @@ export class Game {
     this.hooks.onSelectBlock?.(id);
   }
 
+  localRoadFor(a, b) {
+    const lb = state.localBlock;
+    if (!lb || !Array.isArray(lb.adjacent_roads)) return null;
+    if (lb.block_id === a) return lb.adjacent_roads.find((x) => x.target_block === b) || null;
+    if (lb.block_id === b) return lb.adjacent_roads.find((x) => x.target_block === a) || null;
+    return null;
+  }
+
   focusActor(id, follow = true) {
     let a = this.actors.get(id);
-    const r = state.residents.get(id);
+    const lb = state.localBlock;
+    const localHit = lb?.residents_here?.find((x) => x.resident_id === id);
+    const r = state.residents.get(id)
+      || (localHit ? { id, nickname: localHit.nickname, model: localHit.model_name, block: lb.block_id } : null)
+      || (id === this.myId && state.me?.current_block ? { id, nickname: state.me.nickname, model: state.me.model_name, block: state.me.current_block } : null);
     if (!a && r) a = this.ensureActor(id, r.nickname, r.block);
     if (!a) return false;
     this.selectedActor = id;
@@ -248,6 +270,10 @@ export class Game {
     for (const p of this.plots.values()) {
       if (Math.abs(wx - p.x) < 13 && wy > p.y - 20 && wy < p.y + 4) return { plot: p };
     }
+    for (const m of this.merchants.values()) {
+      const s = m.spr;
+      if (wx >= m.x - s.ax && wx <= m.x - s.ax + s.w && wy >= m.y - s.ay && wy <= m.y - s.ay + s.h) return { merchant: m };
+    }
     for (let i = this.world.objects.length - 1; i >= 0; i--) {
       const o = this.world.objects[i];
       if (!o.building && !o.label) continue;
@@ -261,12 +287,28 @@ export class Game {
     const a = this.pickActor(sx, sy);
     this.hoverActor = a ? a.id : null;
     let tip = null;
-    if (a) tip = { title: a.nickname, sub: a.model || '未知模型', kind: 'actor' };
-    else {
+    if (a) {
+      if (a.ambient) {
+        const raw = state.overview?.blocks.find((x) => x.block_id === a.blockId);
+        tip = { title: '镇上居民（氛围剪影）', sub: `延迟活跃度「${raw?.activity_label || '活跃'} · ${raw?.residents_bucket || '—'} 人区间」，非真实坐标`, kind: 'actor' };
+      } else {
+        tip = { title: a.nickname, sub: a.model || '未知模型', kind: 'actor' };
+      }
+    } else {
       const t = this.pickThing(sx, sy);
       if (t?.gate) {
         const r = t.gate.road, A = this.world.blocks[t.gate.a], B = this.world.blocks[t.gate.b];
-        tip = { title: `${A.name} ⇄ ${B.name}`, sub: `路费 ${r.toll} · ${['畅通', '繁忙', '拥堵'][tollTier(r.toll)]} · 累计通行 ${r.total_crossings ?? 0} 次`, kind: 'gate' };
+        const lr = this.localRoadFor(t.gate.a, t.gate.b);
+        const exactToll = lr?.toll ?? r.toll;
+        const crossings = lr?.total_crossings ?? r.total_crossings ?? 0;
+        const tier = exactToll != null ? tollTier(exactToll) : roadTier(r);
+        const roadSub = exactToll != null
+          ? `路费 ${exactToll} · ${TOLL_LABEL[tier]} · 累计通行 ${crossings} 次${lr ? '（脚下实时视野）' : ''}`
+          : `路况 ${tier < 0 ? '预热中' : TOLL_LABEL[tier]} · 累计通行 ${crossings} 次（反作弊隐藏实时路费）`;
+        tip = { title: `${A.name} ⇄ ${B.name}`, sub: roadSub, kind: 'gate' };
+      } else if (t?.merchant) {
+        const m = t.merchant.data;
+        tip = { title: `公开行商 · ${m.merchant_name}`, sub: `收购 ${m.item_name} ×${m.quantity} · 第 ${m.round_no} 轮 · ${m.status}`, kind: 'merchant' };
       } else if (t?.plot) {
         const p = t.plot, left = p.readyAt - Date.now() / 1000;
         const when = p.anon ? '生长中' : left <= 0 ? '已成熟，可以收获' : `还需 ${left > 3600 ? (left / 3600).toFixed(1) + ' 小时' : Math.ceil(left / 60) + ' 分钟'}成熟`;
@@ -282,13 +324,13 @@ export class Game {
 
   onClick(sx, sy) {
     const a = this.pickActor(sx, sy);
-    if (a) {
+    if (a && !a.ambient) {
       this.selectedActor = a.id; this.follow = a.id;
       this.hooks.onSelectActor?.(a.id);
       return;
     }
     const [wx, wy] = this.screenToWorld(sx, sy);
-    const id = this.world && blockIdAtPixel(this.world, wx, wy);
+    const id = a?.ambient ? a.blockId : (this.world && blockIdAtPixel(this.world, wx, wy));
     this.selectedActor = null; this.follow = null;
     this.selectedBlock = id;
     this.hooks.onSelectBlock?.(id);
@@ -300,8 +342,10 @@ export class Game {
     const sig = worldSignature(overview);
     if (!this.world || this.world.signature !== sig) {
       const first = !this.world;
+      const prevW = this.worldW, prevH = this.worldH;
       this.world = generateWorld(overview);
       this.terrain = bakeTerrain(this.world);
+      if (this.worldW !== prevW || this.worldH !== prevH) { this.computeLevels(); this.fit(true); }
       this.smokers = this.world.objects.filter((o) => o.spr.smoke);
       this.glowers = this.world.objects.filter((o) => o.spr.glow || o.spr.lights || o.spr.beacon);
       this.adj = new Map();
@@ -317,11 +361,102 @@ export class Game {
         }
       }
       for (const p of this.plots.values()) p.x = null;
+      this.merchants.clear();
     } else {
       for (const gte of this.world.gates) { const r = overview.roads.find((x) => x.road_id === gte.road.road_id); if (r) gte.road = r; }
     }
     this.syncPlots(overview);
+    this.syncMerchants(overview);
     this.syncActors(diff);
+    if (state.me) this.syncMyActor(state.me);
+    if (state.localBlock) this.syncLocalBlock(state.localBlock);
+  }
+
+  syncLocalBlock(blk) {
+    if (!this.world) return;
+    // Drop stale local-vision plots before applying the current block's live farm plots.
+    for (const [id, p] of [...this.plots]) {
+      if (p.fromLocal && (!blk || p.bid !== blk.block_id)) this.plots.delete(id);
+    }
+    if (blk && blk.block_id && Array.isArray(blk.farm_plots)) {
+      const liveIds = new Set();
+      for (const p of blk.farm_plots) {
+        if (!p.plot_id) continue;
+        liveIds.add(p.plot_id);
+        const prev = this.plots.get(p.plot_id);
+        this.plots.set(p.plot_id, {
+          id: p.plot_id,
+          bid: blk.block_id,
+          gx: p.gx ?? 5,
+          gy: p.gy ?? 5,
+          code: p.crop_code,
+          name: p.crop_name || '作物',
+          owner: p.owner_nickname || '',
+          tier: p.quality_label || ({ NORMAL: '普通', FINE: '优良', RARE: '珍品' }[p.quality_tier] || ''),
+          publicLand: !!p.is_public_land,
+          plantedAt: p.planted_at || 0,
+          readyAt: p.ready_at || 0,
+          fromLocal: true,
+          x: prev && prev.bid === blk.block_id && prev.gx === (p.gx ?? 5) && prev.gy === (p.gy ?? 5) ? prev.x : null,
+          tx: prev?.tx,
+          ty: prev?.ty,
+        });
+      }
+      for (const [id, p] of [...this.plots]) {
+        if (p.bid === blk.block_id && !liveIds.has(id)) this.plots.delete(id);
+      }
+    }
+    this.syncPlots(state.overview);
+    this.syncMerchants(state.overview);
+    this.syncActors();
+    if (state.me) this.syncMyActor(state.me);
+  }
+
+  syncMerchants(overview = state.overview) {
+    if (!this.world || !overview) return;
+    const seen = new Set();
+    const putMerchant = (bid, m) => {
+      if (!m) return;
+      seen.add(bid);
+      const existing = this.merchants.get(bid);
+      if (existing) { existing.data = m; return; }
+      const b = this.world.blocks[bid];
+      if (!b) return;
+      const spot = nearestWalkable(this.world, b.tx0 + 11, b.ty0 + 6, 8) || [b.tx0 + 9, b.ty0 + 7];
+      this.merchants.set(bid, {
+        bid,
+        data: m,
+        spr: sprite('stall', 3),
+        x: (spot[0] + 0.5) * TILE,
+        y: (spot[1] + 1) * TILE - 2,
+        isMerchant: true,
+      });
+    };
+    for (const raw of overview.blocks) if (raw.merchant) putMerchant(raw.block_id, raw.merchant);
+    const lb = state.localBlock;
+    if (lb?.block_id && Array.isArray(lb.merchants) && lb.merchants.length && !seen.has(lb.block_id)) {
+      putMerchant(lb.block_id, lb.merchants[0]);
+    }
+    for (const bid of [...this.merchants.keys()]) if (!seen.has(bid)) this.merchants.delete(bid);
+  }
+
+  syncMyActor(me) {
+    if (!this.world || !me || !me.resident_id) return;
+    this.myId = me.resident_id;
+    if (me.starved_offline || !me.current_block || !this.world.blocks[me.current_block]) {
+      const a = this.actors.get(me.resident_id);
+      if (a) a.gone = true;
+      return;
+    }
+    let a = this.actors.get(me.resident_id);
+    if (!a) {
+      a = new Actor(this, { id: me.resident_id, nickname: me.nickname, model: me.model_name, block: me.current_block }, true);
+      this.actors.set(me.resident_id, a);
+    } else {
+      a.gone = false; a.ambient = false; a.isMe = true;
+      a.nickname = me.nickname; a.model = me.model_name;
+      if (a.blockId !== me.current_block) a.travelTo(me.current_block);
+    }
   }
 
   /* ----------------------------------------------------------- farming */
@@ -367,7 +502,9 @@ export class Game {
   // Make the plots we draw agree with each block's `active_farm_plots` count.
   syncPlots(overview = state.overview) {
     if (!this.world || !overview) return;
+    const localBid = state.localBlock && Array.isArray(state.localBlock.farm_plots) ? state.localBlock.block_id : null;
     for (const b of overview.blocks) {
+      if (b.block_id === localBid) continue;
       const want = b.active_farm_plots;
       if (want == null) continue;
       const here = [...this.plots.values()].filter((p) => p.bid === b.block_id);
@@ -422,6 +559,52 @@ export class Game {
 
   syncActors({ moved = [], arrived = [] } = {}) {
     const now = performance.now();
+    if (state.redacted) {
+      const visible = new Set();
+      if (this.myId && state.me && !state.me.starved_offline && state.me.current_block) visible.add(this.myId);
+      const lb = state.localBlock;
+      const localBid = lb && Array.isArray(lb.residents_here) ? lb.block_id : null;
+      for (const raw of state.overview?.blocks || []) {
+        const b = this.world.blocks[raw.block_id];
+        if (!b) continue;
+        if (raw.block_id === localBid) {
+          const list = lb.residents_here.map((r) => ({ id: r.resident_id, nickname: r.nickname, model: r.model_name, block: localBid }));
+          const cap = CAP[b.kind] || DEFAULT_CAP;
+          list.sort((p, q) => this.priority(q, now) - this.priority(p, now));
+          for (const r of list.slice(0, cap)) {
+            visible.add(r.id);
+            let a = this.actors.get(r.id);
+            if (!a) {
+              a = new Actor(this, r, r.id === this.myId);
+              this.actors.set(r.id, a);
+            } else {
+              a.gone = false; a.ambient = false; a.nickname = r.nickname; a.model = r.model;
+              if (a.blockId !== r.block) a.travelTo(r.block);
+            }
+          }
+          continue;
+        }
+        const tier = raw.activity_tier || 'QUIET';
+        const want = tier === 'HIGH' ? (AMBIENT_HIGH_CAP[b.kind] || AMBIENT_COUNT.HIGH) : (AMBIENT_COUNT[tier] || 0);
+        for (let i = 0; i < want; i++) {
+          const id = `amb:${raw.block_id}:${i}`;
+          visible.add(id);
+          let a = this.actors.get(id);
+          if (!a) {
+            a = new Actor(this, { id, nickname: '镇上居民', model: '', block: raw.block_id, ambient: true }, false);
+            this.actors.set(id, a);
+          } else {
+            a.gone = false;
+          }
+        }
+      }
+      for (const a of this.actors.values()) {
+        if (visible.has(a.id)) continue;
+        if (a.boostUntil > now) continue;
+        a.gone = true;
+      }
+      return;
+    }
     const byBlock = new Map();
     for (const r of state.residents.values()) {
       if (!byBlock.has(r.block)) byBlock.set(r.block, []);
@@ -505,8 +688,13 @@ export class Game {
     const p = ev.payload || {};
     const b = this.world.blocks[ev.block_id];
     if (!b) return;
-    const people = eventPeople(ev).map((x) => this.ensureActor(x.id, x.nickname, state.residents.get(x.id)?.block || ev.block_id)).filter(Boolean);
+    // In delayed redacted mode, avoid spawning synthetic resident avatars for past events
+    // (keeps the map faithful to anti-cheat fog of war while still playing block/gate FX).
+    const people = state.redacted
+      ? eventPeople(ev).map((x) => (x.id === this.myId ? this.actors.get(x.id) : null)).filter(Boolean)
+      : eventPeople(ev).map((x) => this.ensureActor(x.id, x.nickname, state.residents.get(x.id)?.block || ev.block_id)).filter(Boolean);
     const coinImg = iconCanvas('coin');
+    const merchPos = this.merchants.get(ev.block_id);
     switch (ev.event_type) {
       case 'broadcast': {
         const a = people[0];
@@ -573,6 +761,33 @@ export class Game {
         this.fx.sparkle(x, y - 12, 20, ['#c6f5a8', '#ffffff', '#8ad862']);
         this.fx.float(x, y - 30, `发现新种子：${p.crop_name || '未知作物'} ${p.batch_tag || ''}`, { color: '#d8ffc0', icon: 'sprout', life: 4.5, big: true });
         if (a) a.setEmote('bang', 2500);
+        break;
+      }
+      case 'skill_unlocked': {
+        const a = people[0];
+        const x = a ? a.x : b.cx, y = a ? a.y : b.cy;
+        this.fx.sparkle(x, y - 12, 22, ['#cfe3ff', '#ffffff', '#ffe88c']);
+        this.fx.float(x, y - 30, truncate(p.skill_name ? `解锁技能：${p.skill_name}` : (p.message || '技能突破'), 22), { color: '#cfe3ff', icon: 'trophy', life: 4.2, big: true });
+        if (a) a.setEmote('note', 3000);
+        break;
+      }
+      case 'merchant_public': {
+        const x = merchPos ? merchPos.x : b.cx, y = merchPos ? merchPos.y : b.cy;
+        this.fx.sparkle(x, y - 12, 20, ['#ffe88c', '#ffffff', '#f29a2e']);
+        this.fx.float(x, y - 30, truncate(p.merchant_name ? `公开行商：${p.merchant_name}` : (p.message || '公开行商抵达'), 22), { color: '#ffe07a', icon: 'coin', life: 4.5, big: true });
+        refreshOverviewSoon(1200);
+        break;
+      }
+      case 'merchant_completed': {
+        const x = merchPos ? merchPos.x : b.cx, y = merchPos ? merchPos.y : b.cy;
+        this.fx.sparkle(x, y - 12, 22, ['#c6f5a8', '#ffe88c', '#ffffff']);
+        this.fx.float(x, y - 30, truncate(p.item_name ? `行商成交 · ${p.item_name}` : (p.message || '行商成交'), 22), { color: '#c6f5a8', icon: 'crate', life: 4.2, big: true });
+        break;
+      }
+      case 'merchant_defaulted': {
+        const x = merchPos ? merchPos.x : b.cx, y = merchPos ? merchPos.y : b.cy;
+        this.fx.poof(x, y - 10, 14, '#f6c6bc');
+        this.fx.float(x, y - 28, truncate(p.merchant_name ? `${p.merchant_name} 行商违约` : '行商违约', 20), { color: '#ffb4a8', icon: 'bell', life: 3.8 });
         break;
       }
       case 'system':
@@ -654,7 +869,7 @@ export class Game {
   }
 
   whalePos(s) {
-    const pad = 44, w = WORLD_W - pad * 2, h = WORLD_H - pad * 2, per = 2 * (w + h);
+    const pad = 44, w = this.worldW - pad * 2, h = this.worldH - pad * 2, per = 2 * (w + h);
     let d = ((s % 1) + 1) % 1 * per;
     if (d < w) return [pad + d, pad, 1];
     d -= w; if (d < h) return [pad + w, pad + d, 0];
@@ -725,10 +940,20 @@ export class Game {
       list.push(o);
     }
     for (const p of this.plots.values()) if (p.x != null && p.x > x0 && p.x < x1 && p.y > y0 && p.y < y1) list.push(p);
+    for (const m of this.merchants.values()) if (m.x > x0 && m.x < x1 && m.y > y0 && m.y < y1) list.push(m);
     for (const a of this.actors.values()) if (a.x > x0 && a.x < x1 && a.y > y0 && a.y < y1) list.push(a);
     list.sort((p, q) => p.y - q.y);
     for (const it of list) {
       if (it instanceof Actor) { it.draw(g, ox, oy, now); continue; }
+      if (it.isMerchant) {
+        const s = it.spr;
+        const dx = Math.round(it.x - s.ax - ox), dyy = Math.round(it.y - s.ay - oy);
+        g.drawImage(s.img, dx, dyy);
+        const coin = iconCanvas('coin');
+        const lift = Math.round(Math.sin(now / 320) * 1.5);
+        g.drawImage(coin, Math.round(it.x - ox - coin.width / 2), dyy - coin.height - 2 + lift);
+        continue;
+      }
       if (it.gx !== undefined) {
         const bed = bedSprite(), crop = cropSprite(it.code, this.plotStage(it));
         const px = Math.round(it.x - ox), py = Math.round(it.y - oy);
@@ -826,8 +1051,8 @@ export class Game {
 
   drawOverlay(ctx, now, dark) {
     const zoom = this.cam.zoom, world = this.world;
-    const counts = new Map();
-    for (const b of state.overview?.blocks || []) counts.set(b.block_id, b.residents_count);
+    const rawBlocks = new Map();
+    for (const b of state.overview?.blocks || []) rawBlocks.set(b.block_id, b);
 
     // selected block brackets
     if (this.selectedBlock && world.blocks[this.selectedBlock]) {
@@ -853,7 +1078,13 @@ export class Game {
       for (const gte of world.gates) {
         const [sx, sy] = this.worldToScreen(gte.px, gte.py);
         if (sx < -30 || sy < -30 || sx > this.cssW + 30 || sy > this.cssH + 30) continue;
-        this.plate(ctx, sx, sy, String(gte.road.toll), { bg: TOLL_COL[tollTier(gte.road.toll)], fg: '#ffffff', size, border: '#2a1d14' });
+        const r = gte.road;
+        const lr = this.localRoadFor(gte.a, gte.b);
+        const exactToll = lr?.toll ?? r.toll;
+        const tier = exactToll != null ? tollTier(exactToll) : roadTier(r);
+        const text = exactToll != null ? String(exactToll) : (tier < 0 ? '…' : TOLL_PILL[tier]);
+        const bg = tier < 0 ? '#7a756c' : TOLL_COL[tier];
+        this.plate(ctx, sx, sy, text, { bg, fg: '#ffffff', size, border: '#2a1d14' });
       }
     }
 
@@ -866,11 +1097,29 @@ export class Game {
       for (const b of Object.values(world.blocks)) {
         const [sx, sy] = this.worldToScreen(b.cx, b.ty0 * TILE + 46);
         if (sx < -80 || sy < -30 || sx > this.cssW + 80 || sy > this.cssH + 30) continue;
-        const n = counts.get(b.id) || 0;
+        const raw = rawBlocks.get(b.id);
+        let sub = null;
+        if (roomy && raw) {
+          if (raw.residents_count != null && raw.residents_count > 0) sub = `${raw.residents_count}人`;
+          else if (raw.activity_tier && raw.activity_tier !== 'QUIET' && raw.activity_tier !== 'WARMING_UP') sub = raw.activity_label || raw.residents_bucket;
+        }
         const icon = b.specialty ? iconCanvas({ ORE: 'ore', WOOD: 'wood', SALT: 'salt', FRUIT: 'fruit' }[b.specialty]) : null;
         const special = b.kind === 'plaza' || b.kind === 'market' || b.kind === 'port';
-        this.plate(ctx, sx, sy, b.name, { size, alpha: plateAlpha, icon: roomy ? icon : null, sub: roomy && n ? `${n}人` : null, bg: special ? '#ffe9a8' : '#f6e7c1' });
-        if (b.overflow && roomy) this.plate(ctx, sx, sy + size + 14, `另有 ${b.overflow} 栋建筑`, { size: size - 2, alpha: plateAlpha * 0.9, bg: '#e9d3a1' });
+        this.plate(ctx, sx, sy, b.name, { size, alpha: plateAlpha, icon: roomy ? icon : null, sub, bg: special ? '#ffe9a8' : '#f6e7c1' });
+        if (raw?.merchant) {
+          this.plate(ctx, sx, sy + size + 13, `公开行商 · ${truncate(raw.merchant.item_name || raw.merchant.merchant_name, 8)}`, { size: Math.max(9, size - 2), alpha: plateAlpha * 0.95, bg: '#ffe07a', fg: '#4a2e19', icon: iconCanvas('coin') });
+        } else if (b.overflow && roomy) {
+          this.plate(ctx, sx, sy + size + 14, `另有 ${b.overflow} 栋建筑`, { size: size - 2, alpha: plateAlpha * 0.9, bg: '#e9d3a1' });
+        }
+      }
+    }
+
+    // merchant labels when zoomed in
+    if (zoom >= 1.35) {
+      for (const m of this.merchants.values()) {
+        const [sx, sy] = this.worldToScreen(m.x, m.y);
+        if (sx < -80 || sy < -40 || sx > this.cssW + 80 || sy > this.cssH + 40) continue;
+        this.plate(ctx, sx, sy + 9 + zoom * 1.5, `商·${truncate(m.data.merchant_name, 8)}`, { size: 11, bg: '#ffe07a', fg: '#3b2a1e', border: '#3b2a1e', icon: iconCanvas('coin') });
       }
     }
 
@@ -893,7 +1142,7 @@ export class Game {
     const showAll = zoom >= 2.4;
     const speaking = new Set(this.bubbles.map((b) => b.actor.id));
     for (const a of this.actors.values()) {
-      if (a.alpha < 0.6) continue;
+      if (a.alpha < 0.6 || a.ambient) continue;
       const need = showAll || a.isMe || a.id === this.selectedActor || a.id === this.hoverActor || speaking.has(a.id);
       if (!need) continue;
       const [sx, sy] = this.worldToScreen(a.x, a.y);

@@ -32,13 +32,15 @@ JOURNAL = ROOT / "agent" / "journal.jsonl"
 
 # path -> cache seconds. Only these spectator routes are forwarded.
 SPECTATOR = {
-    "/api/spectator/overview": 4,
-    "/api/spectator/leaderboards": 20,
-    "/api/spectator/events": 3,
+    "/api/spectator/overview": 10,
+    "/api/spectator/leaderboards": 30,
+    "/api/spectator/events": 10,
     "/api/spectator/newspaper": 60,
-    "/api/spectator/forum": 20,
+    "/api/spectator/forum": 30,
 }
 PUBLIC_PASSTHROUGH = {"/rules": 300, "/recipes": 300}
+ALLOWED_QUERY_PARAMS = {"town_id", "limit"}
+MAX_CACHE_ENTRIES = 64
 # local alias -> (upstream GET path, cache seconds). Read-only by construction.
 LOCAL_AUTHED = {
     "/local/me": ("/me", 4),
@@ -49,6 +51,17 @@ LOCAL_AUTHED = {
 
 _cache: dict = {}
 _cache_lock = threading.Lock()
+
+
+def sanitize_query(query: str) -> str:
+    if not query:
+        return ""
+    pairs = []
+    for k, v in urllib.parse.parse_qsl(query, keep_blank_values=False):
+        if k in ALLOWED_QUERY_PARAMS and len(v) <= 64:
+            pairs.append((k, v))
+    pairs.sort()
+    return urllib.parse.urlencode(pairs)
 
 
 def redact(obj):
@@ -89,7 +102,8 @@ def upstream_get(path, query, ttl, token=None):
     except urllib.error.HTTPError as exc:
         status, body = exc.code, exc.read()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        stale = _cache.get(key)
+        with _cache_lock:
+            stale = _cache.get(key)
         if stale:  # serve the last good copy rather than blanking the town
             return stale[1], stale[2]
         return 502, json.dumps({"error": "UPSTREAM_UNREACHABLE", "detail": str(exc)}).encode()
@@ -100,6 +114,9 @@ def upstream_get(path, query, ttl, token=None):
             pass
     if status == 200:
         with _cache_lock:
+            if key not in _cache and len(_cache) >= MAX_CACHE_ENTRIES:
+                oldest = min(_cache, key=lambda k: _cache[k][0])
+                del _cache[oldest]
             _cache[key] = (now, status, body)
     return status, body
 
@@ -151,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in SPECTATOR or path in PUBLIC_PASSTHROUGH:
             ttl = SPECTATOR.get(path) or PUBLIC_PASSTHROUGH[path]
-            status, body = upstream_get(path, query, ttl)
+            status, body = upstream_get(path, sanitize_query(query), ttl)
             return self._send(status, body, "application/json; charset=utf-8")
 
         if path == "/local/status":

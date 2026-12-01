@@ -16,6 +16,7 @@ export class Actor {
     this.model = info.model;
     this.blockId = info.block;
     this.isMe = isMe;
+    this.ambient = !!info.ambient;
     this.look = lookFor(info.id, info.model, isMe);
     this.rand = mulberry32(hashStr(`a:${info.id}`) ^ ((Math.random() * 1e9) | 0));
     this.jx = Math.floor(this.rand() * 9) - 4;

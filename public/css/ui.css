@@ -37,10 +37,11 @@ img.px, .px { image-rendering: pixelated; }
 #hud-title p { margin: 1px 0 0; font-size: 11px; color: var(--muted); font-weight: 600; white-space: nowrap; }
 #live-dot { display: inline-block; width: 7px; height: 7px; margin-right: 5px; background: #d99a2b; box-shadow: 0 0 0 2px rgba(59, 42, 30, .25); }
 #live-dot.on { background: #4faa3f; animation: blink 1.6s steps(2) infinite; }
+#live-dot.warn { background: #e0a030; animation: blink 1.2s steps(2) infinite; }
 #live-dot.off { background: var(--bad); }
 @keyframes blink { 50% { opacity: .35; } }
 
-#hud-stats { position: fixed; left: 12px; top: 84px; display: flex; flex-direction: column; gap: 5px; z-index: 4; pointer-events: none; }
+#hud-stats { position: fixed; left: 12px; top: 82px; display: flex; flex-direction: row; flex-wrap: wrap; gap: 5px; max-width: calc(100vw - var(--panel-open, 0px) - 24px); z-index: 4; pointer-events: none; }
 .stat { display: flex; align-items: center; gap: 6px; padding: 2px 9px 2px 5px; background: rgba(42, 26, 14, .78); color: #fff3da; font-weight: 700; font-size: 12px; box-shadow: 0 0 0 2px rgba(20, 12, 6, .85); width: max-content; }
 .stat img { width: 18px; height: 18px; object-fit: contain; }
 .stat small { color: #d9c08c; font-weight: 600; margin-right: 2px; }
@@ -94,8 +95,10 @@ h2.sec small { font-weight: 600; color: var(--muted); font-size: 11px; }
 .tile img { width: 14px; height: 14px; object-fit: contain; }
 
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; font-size: 11px; font-weight: 700; background: var(--paper-2); box-shadow: 0 0 0 1px #b08a55; white-space: nowrap; line-height: 18px; }
+.chip img { width: 14px; height: 14px; object-fit: contain; }
 .chip i { width: 8px; height: 8px; display: inline-block; box-shadow: 0 0 0 1px var(--ink); }
 .chip.t0 { background: #d8efc8; } .chip.t1 { background: #f8e2a8; } .chip.t2 { background: #f6c6bc; }
+.chip.act-high { background: #f8dfa0; } .chip.act-medium { background: #d8efc8; } .chip.act-low { background: #e3edf5; } .chip.act-quiet, .chip.act-warming_up { background: var(--paper-2); }
 .chip.paid { background: #ffe07a; } .chip.free { background: #d8efc8; }
 
 .link { background: none; border: 0; padding: 0; color: #2f6a9c; font-weight: 800; text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; text-align: left; }

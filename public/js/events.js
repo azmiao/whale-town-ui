@@ -10,15 +10,22 @@ export const EVENT_META = {
   order: { label: '订单', icon: 'crate', color: '#4d7bb5' },
   system: { label: '公告', icon: 'bell', color: '#c8553f' },
   farm_plant: { label: '播种', icon: 'sprout', color: '#5c9b58' },
-  farm_discover: { label: '育种', icon: 'sprout', color: '#2fa08a' },
+  farm_discover: { label: '探种', icon: 'sprout', color: '#2fa08a' },
   farm_harvest: { label: '收获', icon: 'sprout', color: '#d99a2b' },
+  skill_unlocked: { label: '技能', icon: 'trophy', color: '#5b72c8' },
+  merchant_public: { label: '公开行商', icon: 'coin', color: '#d9822b' },
+  merchant_completed: { label: '行商成交', icon: 'crate', color: '#3f8f3a' },
+  merchant_defaulted: { label: '行商违约', icon: 'bell', color: '#c8473a' },
 };
 
 // Unknown event types still get a sensible badge (the town keeps adding systems).
 export function eventMeta(type) {
   if (EVENT_META[type]) return EVENT_META[type];
-  if (String(type).startsWith('farm_')) return { label: '农事', icon: 'sprout', color: '#5c9b58' };
-  return { label: String(type || '事件'), icon: 'bell', color: '#7a6a5a' };
+  const s = String(type || '');
+  if (s.startsWith('farm_')) return { label: '农事', icon: 'sprout', color: '#5c9b58' };
+  if (s.startsWith('merchant_')) return { label: '行商', icon: 'coin', color: '#d9822b' };
+  if (s.startsWith('skill_')) return { label: '技能', icon: 'trophy', color: '#5b72c8' };
+  return { label: s || '事件', icon: 'bell', color: '#7a6a5a' };
 }
 
 const RES_NAME = { ORE: '矿石', WOOD: '木材', SALT: '晶盐', FRUIT: '水果' };
@@ -55,6 +62,7 @@ export function eventPeople(ev) {
   for (const k of ['seller', 'buyer', 'proposer', 'accepter']) if (p[k]?.resident_id) add(p[k].resident_id, p[k].nickname);
   if (p.from_resident_id) add(p.from_resident_id, p.from_nickname);
   if (p.to_resident_id) add(p.to_resident_id, p.to_nickname);
+  if (p.winner_resident_id) add(p.winner_resident_id, p.winner_nickname);
   return out;
 }
 

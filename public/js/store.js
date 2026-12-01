@@ -15,6 +15,8 @@ function emit(evt, data) {
 
 export const state = {
   overview: null,
+  spectatorMeta: null,
+  redacted: false,
   residents: new Map(), // id -> { id, nickname, model, block }
   leaderboards: null,
   rich: new Map(), // id -> leaderboard row
@@ -23,6 +25,7 @@ export const state = {
   forum: [],
   local: { has_agent: false },
   me: null,
+  localBlock: null,
   myOrders: [],
   journal: [],
   online: true,
@@ -42,13 +45,18 @@ let journalCursor = 0;
 async function pollOverview() {
   const ov = await getJSON('/api/spectator/overview');
   if (!ov || !Array.isArray(ov.blocks)) throw new Error('bad overview');
+  const meta = ov.spectator_meta || null;
+  const hasLists = ov.blocks.some((b) => Array.isArray(b.residents));
+  const redacted = meta?.mode === 'DELAYED_REDACTED' || !hasLists;
   const next = new Map();
-  for (const b of ov.blocks) {
-    for (const r of b.residents || []) next.set(r.resident_id, { id: r.resident_id, nickname: r.nickname, model: r.model_name, block: b.block_id });
+  if (hasLists) {
+    for (const b of ov.blocks) {
+      for (const r of b.residents || []) next.set(r.resident_id, { id: r.resident_id, nickname: r.nickname, model: r.model_name, block: b.block_id });
+    }
   }
   const prev = state.residents;
   const moved = [], arrived = [], left = [];
-  if (state.overview) {
+  if (state.overview && hasLists) {
     for (const [id, r] of next) {
       const old = prev.get(id);
       if (!old) arrived.push(r);
@@ -57,6 +65,8 @@ async function pollOverview() {
     for (const [id, r] of prev) if (!next.has(id)) left.push(r);
   }
   state.overview = ov;
+  state.spectatorMeta = meta;
+  state.redacted = redacted;
   state.residents = next;
   state.lastSync = Date.now();
   setOnline(true);
@@ -121,8 +131,21 @@ async function pollForum() {
 async function pollLocal() {
   if (!state.local.has_agent) return;
   const me = await getJSON('/local/me');
+  const prevBlock = state.me?.current_block;
   state.me = me;
+  if (me.starved_offline && state.localBlock) { state.localBlock = null; emit('localBlock', null); }
   emit('me', me);
+  if (prevBlock && me.current_block && prevBlock !== me.current_block) {
+    pollLocalBlock().catch(() => {});
+  }
+}
+
+async function pollLocalBlock() {
+  if (!state.local.has_agent || state.me?.starved_offline) return;
+  const blk = await getJSON('/local/block');
+  if (!blk || !blk.block_id) return;
+  state.localBlock = blk;
+  emit('localBlock', blk);
 }
 
 async function pollOrders() {
@@ -151,13 +174,15 @@ function setOnline(v) {
 function loop(fn, everyMs, { critical = false } = {}) {
   let failures = 0;
   const tick = async () => {
-    if (document.hidden && !critical) { setTimeout(tick, everyMs); return; }
+    const delay = typeof everyMs === 'function' ? everyMs() : everyMs;
+    if (document.hidden && !critical) { setTimeout(tick, delay); return; }
     try { await fn(); failures = 0; } catch (err) {
       failures++;
       if (critical && failures >= 2) setOnline(false);
       if (failures <= 2) console.warn('[store]', err.message);
     }
-    setTimeout(tick, everyMs * Math.min(4, 1 + failures));
+    const nextDelay = typeof everyMs === 'function' ? everyMs() : everyMs;
+    setTimeout(tick, nextDelay * Math.min(4, 1 + failures));
   };
   tick();
 }
@@ -171,12 +196,13 @@ export async function start() {
   emit('local', state.local);
   try { await pollOverview(); } catch (err) { console.warn('[store] first overview failed', err.message); setOnline(false); }
   // first load is sequential so the map appears before the side data
-  loop(pollEvents, 5000);
-  loop(pollOverview, 8000, { critical: true });
+  loop(pollEvents, () => (state.redacted ? 20000 : 5000));
+  loop(pollOverview, () => (state.redacted ? 20000 : 8000), { critical: true });
   loop(pollLeaderboards, 45000);
   loop(pollNewspaper, 120000);
   loop(pollForum, 60000);
-  loop(pollLocal, 6000);
-  loop(pollOrders, 45000);
-  loop(pollJournal, 4000);
+  loop(pollLocal, 5000);
+  loop(pollLocalBlock, 8000);
+  loop(pollOrders, 30000);
+  loop(pollJournal, 3000);
 }
