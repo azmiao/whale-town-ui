@@ -17,6 +17,35 @@ const TOLL_LABEL = ['畅通', '繁忙', '拥堵'];
 const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊' };
 const FONT = '"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif';
 
+function makeMistSprites() {
+  const shapes = [
+    { w: 56, h: 18, lobes: [[14, 11, 13, 6], [28, 8, 16, 7], [42, 11, 13, 6], [28, 13, 24, 4]] },
+    { w: 42, h: 14, lobes: [[11, 8, 10, 5], [22, 6, 12, 5], [32, 9, 9, 4], [21, 10, 18, 3]] },
+    { w: 68, h: 20, lobes: [[15, 13, 14, 6], [30, 9, 17, 8], [46, 10, 15, 7], [56, 13, 11, 5], [34, 15, 29, 4]] },
+    { w: 34, h: 12, lobes: [[10, 7, 9, 4], [18, 5, 10, 4], [25, 7, 8, 4], [17, 8, 14, 3]] },
+  ];
+  const blob = (g, col, cx, cy, rx, ry) => {
+    g.fillStyle = col;
+    for (let y = -ry; y <= ry; y++) {
+      const t = 1 - (y * y) / ((ry + 0.5) * (ry + 0.5));
+      if (t <= 0) continue;
+      const hw = Math.max(1, Math.round(rx * Math.sqrt(t)));
+      g.fillRect(Math.round(cx - hw), Math.round(cy + y), hw * 2, 1);
+    }
+  };
+  const build = (cOuter, cMid, cHi) => shapes.map((s) => {
+    const c = makeCanvas(s.w, s.h), g = c.getContext('2d');
+    for (const [cx, cy, rx, ry] of s.lobes) blob(g, cOuter, cx, cy, rx, ry);
+    for (const [cx, cy, rx, ry] of s.lobes) blob(g, cMid, cx, cy - 1, Math.max(2, rx - 2), Math.max(1, ry - 1));
+    for (const [cx, cy, rx, ry] of s.lobes.slice(0, -1)) blob(g, cHi, cx - 1, cy - 2, Math.max(2, rx - 4), Math.max(1, ry - 2));
+    return c;
+  });
+  return {
+    day: build('#cfe3f5', '#e5f2fd', '#ffffff'),
+    night: build('#5b7aa8', '#83a5d6', '#b8d3f6'),
+  };
+}
+
 export class Game {
   constructor(canvas, hooks = {}) {
     this.canvas = canvas;
@@ -40,6 +69,8 @@ export class Game {
     this.hoverActor = null;
     this.follow = null;
     this.lightMode = 'auto';
+    this.fogEnabled = true;
+    this.mist = makeMistSprites();
     this.recent = new Map(); // resident id -> last event time (priority for the visible cap)
     this.plots = new Map(); // farm plots learned from events + per-block counts
     this.merchants = new Map(); // block_id -> public merchant marker on map
@@ -241,6 +272,7 @@ export class Game {
       else if (k === '-' || k === '_') this.zoomStep(-1);
       else if (k === '0' || k === 'f') this.fit();
       else if (k === 'm') this.hooks.onFollowMe?.();
+      else if (k === 'g' && state.redacted) { this.fogEnabled = !this.fogEnabled; this.hooks.onToggleFog?.(this.fogEnabled); }
       else if (k === 'escape') { this.selectedActor = null; this.follow = null; this.selectedBlock = null; this.hooks.onSelectBlock?.(null); }
       else return;
       this.clampTarget();
@@ -1013,6 +1045,9 @@ export class Game {
       g.globalCompositeOperation = 'source-over';
     }
 
+    // anti-cheat fog of war (shrouds delayed redacted blocks, clears around local agent)
+    this.drawFog(g, ox, oy, bw, bh, now, dark);
+
     // blit
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const scale = zoom * dpr;
@@ -1023,6 +1058,88 @@ export class Game {
     // crisp screen-space overlays
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.drawOverlay(ctx, now, dark);
+  }
+
+  drawFog(g, ox, oy, bw, bh, now, dark) {
+    if (!state.redacted || !this.fogEnabled || !this.world) return;
+    const clearBid = state.localBlock?.block_id || (!state.me?.starved_offline ? state.me?.current_block : null);
+    const hasClear = !!(clearBid && this.world.blocks[clearBid]);
+    const clearB = hasClear ? this.world.blocks[clearBid] : null;
+    const rw = BW * TILE, rh = BH * TILE;
+    const t = clamp(dark, 0, 1);
+    const dimA = (hasClear ? 0.28 : 0.20) + t * (hasClear ? 0.14 : 0.10);
+    const hazeA = (hasClear ? 0.16 : 0.12) - t * 0.05;
+    const dimCol = `rgba(${Math.round(24 - 14 * t)},${Math.round(42 - 22 * t)},${Math.round(68 - 28 * t)},${dimA.toFixed(3)})`;
+    const hazeCol = `rgba(${Math.round(202 - 86 * t)},${Math.round(224 - 72 * t)},${Math.round(248 - 44 * t)},${hazeA.toFixed(3)})`;
+    const mistSet = t > 0.45 ? this.mist.night : this.mist.day;
+    const mistAlpha = t > 0.45 ? 0.34 : 0.44;
+    const sec = now / 1000;
+
+    for (const b of Object.values(this.world.blocks)) {
+      if (b.id === clearBid) continue;
+      const rx = b.tx0 * TILE - ox, ry = b.ty0 * TILE - oy;
+      if (rx + rw < 0 || ry + rh < 0 || rx > bw || ry > bh) continue;
+
+      // Soften the 8px band on any edge directly bordering the player's clear vision block.
+      const touchL = clearB && clearB.y === b.y && clearB.x === b.x - 1;
+      const touchR = clearB && clearB.y === b.y && clearB.x === b.x + 1;
+      const touchT = clearB && clearB.x === b.x && clearB.y === b.y - 1;
+      const touchB = clearB && clearB.x === b.x && clearB.y === b.y + 1;
+      const padL = touchL ? 8 : 0, padR = touchR ? 8 : 0, padT = touchT ? 8 : 0, padB = touchB ? 8 : 0;
+
+      g.fillStyle = dimCol;
+      g.fillRect(rx + padL, ry + padT, rw - padL - padR, rh - padT - padB);
+      g.fillStyle = hazeCol;
+      g.fillRect(rx + padL, ry + padT, rw - padL - padR, rh - padT - padB);
+
+      // 2-step pixel feather along edges touching the clear block
+      if (padL || padR || padT || padB) {
+        const feather = (x, y, w, h, k) => {
+          g.globalAlpha = k;
+          g.fillStyle = dimCol; g.fillRect(x, y, w, h);
+          g.fillStyle = hazeCol; g.fillRect(x, y, w, h);
+        };
+        if (padL) { feather(rx + 4, ry, 4, rh, 0.65); feather(rx, ry, 4, rh, 0.3); }
+        if (padR) { feather(rx + rw - 8, ry, 4, rh, 0.65); feather(rx + rw - 4, ry, 4, rh, 0.3); }
+        if (padT) { feather(rx, ry + 4, rw, 4, 0.65); feather(rx, ry, rw, 4, 0.3); }
+        if (padB) { feather(rx, ry + rh - 8, rw, 4, 0.65); feather(rx, ry + rh - 4, rw, 4, 0.3); }
+        g.globalAlpha = 1;
+      }
+
+      // Drifting pixel mist clouds clipped inside the fogged block
+      g.save();
+      g.beginPath();
+      g.rect(rx, ry, rw, rh);
+      g.clip();
+      const seed = hashStr(`fog:${b.id}`);
+      const span = rw + 96;
+      for (let i = 0; i < 7; i++) {
+        const h = hashStr(`${seed}:${i}`);
+        const spr = mistSet[h % mistSet.length];
+        const spd = 4.5 + ((h >> 4) % 55) * 0.1;
+        const baseX = (h >> 8) % span;
+        const baseY = 8 + (((h >> 16) % (rh - 24)));
+        const wx = ((baseX + sec * spd) % span) - 72;
+        const wy = baseY + Math.round(Math.sin(sec * 0.6 + i * 1.7) * 2);
+        g.globalAlpha = mistAlpha * (0.72 + ((h >> 2) % 4) * 0.09);
+        g.drawImage(spr, Math.round(rx + wx), Math.round(ry + wy));
+      }
+      g.restore();
+      g.globalAlpha = 1;
+    }
+
+    // Subtle warm vision frame around the player's clear block so the fog-free zone pops cleanly
+    if (clearB) {
+      const rx = clearB.tx0 * TILE - ox, ry = clearB.ty0 * TILE - oy;
+      if (rx + rw >= 0 && ry + rh >= 0 && rx <= bw && ry <= bh) {
+        g.save();
+        g.strokeStyle = t > 0.45 ? 'rgba(255,226,138,0.52)' : 'rgba(255,244,196,0.65)';
+        g.lineWidth = 2;
+        g.setLineDash([6, 4]);
+        g.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
+        g.restore();
+      }
+    }
   }
 
   /* ------------------------------------------------------------ overlay */

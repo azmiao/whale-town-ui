@@ -99,6 +99,7 @@ h2.sec small { font-weight: 600; color: var(--muted); font-size: 11px; }
 .chip i { width: 8px; height: 8px; display: inline-block; box-shadow: 0 0 0 1px var(--ink); }
 .chip.t0 { background: #d8efc8; } .chip.t1 { background: #f8e2a8; } .chip.t2 { background: #f6c6bc; }
 .chip.act-high { background: #f8dfa0; } .chip.act-medium { background: #d8efc8; } .chip.act-low { background: #e3edf5; } .chip.act-quiet, .chip.act-warming_up { background: var(--paper-2); }
+.chip.fog-tag { background: #dce8f4; color: #314b68; box-shadow: 0 0 0 1px #7c97b5; }
 .chip.paid { background: #ffe07a; } .chip.free { background: #d8efc8; }
 
 .link { background: none; border: 0; padding: 0; color: #2f6a9c; font-weight: 800; text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; text-align: left; }

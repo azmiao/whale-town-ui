@@ -463,6 +463,10 @@ export function initUI(game) {
     else if (act === 'zoom-out') game.zoomStep(-1);
     else if (act === 'fit') game.fit();
     else if (act === 'me') followMe();
+    else if (act === 'fog') {
+      game.fogEnabled = !game.fogEnabled;
+      $('#btn-fog').classList.toggle('on', game.fogEnabled);
+    }
     else if (act === 'panel') { ui.panelOpen = !ui.panelOpen; applyPanel(); }
   });
 
@@ -573,6 +577,8 @@ export function initUI(game) {
     }
     const s = overview.summary || {};
     $('#hud-stats').innerHTML = `<div class="stat">${icon('coin')}<small>流通</small>${fmtCompact(s.total_coins)}</div><div class="stat">${icon('crate')}<small>交易额</small>${fmtCompact(s.total_trade_volume)}</div><div class="stat">${icon('road')}<small>修路</small>${fmtCompact(s.total_repair_spent)}</div>`;
+    $('#btn-fog').hidden = !state.redacted;
+    $('#btn-fog').classList.toggle('on', game.fogEnabled);
     tickClock();
     refresh('town');
   });
@@ -608,12 +614,13 @@ export function initUI(game) {
     if (!b) { el.hidden = true; return; }
     el.hidden = false;
     const lb = state.localBlock && state.localBlock.block_id === b.block_id ? state.localBlock : null;
+    const fogBadge = state.redacted && !lb ? '<span class="chip fog-tag">迷雾</span>' : '';
     const who = lb
       ? `${lb.residents_here?.length ?? 0} 位居民（实时视野）`
       : b.residents_count != null
         ? `${b.residents_count} 位居民`
         : `${b.activity_label || '冷清'}（${b.residents_bucket || '0'}人）${b.merchant ? ' · 有公开行商' : ''}`;
-    el.innerHTML = `${icon(RES_ICON[b.specialty] || 'map')}${h(b.name)}<small>${h(KIND_LABEL[kindOf(b, gridDimOf(state.overview))] || '')} · ${h(who)}</small>`;
+    el.innerHTML = `${icon(RES_ICON[b.specialty] || 'map')}${h(b.name)}${fogBadge}<small>${h(KIND_LABEL[kindOf(b, gridDimOf(state.overview))] || '')} · ${h(who)}</small>`;
   }
 
   drawTabs(); render(false); applyPanel(); tickClock();
@@ -637,6 +644,7 @@ export function initUI(game) {
       onHover: showTip,
       onLocation: updateLocation,
       onFollowMe: followMe,
+      onToggleFog(on) { $('#btn-fog').classList.toggle('on', on); },
       onSystem(ev) { toast(truncate(eventText(ev), 90), 6000); },
     },
   };

@@ -187,12 +187,13 @@ export class Actor {
 
   draw(g, ox, oy, now) {
     if (this.alpha <= 0) return;
+    const vis = this.ambient ? this.alpha * 0.72 : this.alpha;
     const s = charSprite(this.look, this.dir, this.frame());
     const x = Math.round(this.x - ox), y = Math.round(this.y - oy);
-    g.globalAlpha = this.alpha * 0.25;
+    g.globalAlpha = vis * 0.25;
     g.fillStyle = '#1b2a14';
     g.fillRect(x - 5, y - 1, 10, 2); g.fillRect(x - 4, y - 2, 8, 4);
-    g.globalAlpha = this.alpha;
+    g.globalAlpha = vis;
     let bobY = 0;
     if (this.state === 'work') {
       const ph = (this.workT % 0.62) / 0.62;
