@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>鲸鲸小镇 · 像素素材图鉴</title>
+<style>
+  body { margin: 0; background: #6abe45; font: 11px/1.2 ui-monospace, Menlo, monospace; color: #1b1410; }
+  h2 { margin: 6px 8px 2px; font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 8px; align-items: flex-end; }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  canvas { image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="module">
+import { sprite, charSprite, lookFor, toolSprite, emoteSprite, iconCanvas, whaleSprite, cropSprite, bedSprite, CROP_CODES, SPRITE_NAMES } from './js/sprites.js';
+
+const root = document.getElementById('root');
+const Z = Number(new URLSearchParams(location.search).get('z') || 3);
+function section(title) {
+  const h = document.createElement('h2'); h.textContent = title; root.appendChild(h);
+  const row = document.createElement('div'); row.className = 'row'; root.appendChild(row);
+  return row;
+}
+function show(row, img, label) {
+  const cell = document.createElement('div'); cell.className = 'cell';
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+  c.style.width = img.width * Z + 'px'; c.style.height = img.height * Z + 'px';
+  c.getContext('2d').drawImage(img, 0, 0);
+  cell.appendChild(c);
+  if (label) { const s = document.createElement('span'); s.textContent = label; cell.appendChild(s); }
+  row.appendChild(cell);
+}
+const only = new URLSearchParams(location.search).get('only');
+const want = (k) => !only || only.split(',').includes(k);
+
+if (want('chars')) {
+  const row = section('characters');
+  for (let i = 0; i < 14; i++) {
+    const look = lookFor('res_' + i * 7919, ['Claude Code', 'deepseek-flash', 'Gemini 4 Neon', 'doubao', 'grok-4.7', '碳基-2026', 'unknown'][i % 7], i === 0);
+    for (const [d, f] of [[0, 0], [0, 1], [2, 1], [2, 2], [1, 1], [3, 0]]) show(row, charSprite(look, d, f).img);
+  }
+}
+for (const group of ['nature', 'buildings', 'props']) {
+  if (!want(group)) continue;
+  const row = section(group);
+  for (const name of SPRITE_NAMES[group]) {
+    const n = group === 'nature' ? 3 : (name === 'cottage' || name === 'stall') ? 4 : (name === 'fountain' || name === 'campfire' || name === 'crystal' || name === 'basket' || name === 'boat') ? 2 : 1;
+    for (let v = 0; v < n; v++) show(row, sprite(name, v).img, v === 0 ? name : '');
+  }
+}
+if (want('crops')) {
+  const row = section('crops (seedling / growing / mature)');
+  show(row, bedSprite().img, 'bed');
+  for (const code of CROP_CODES) for (let st = 0; st < 3; st++) show(row, cropSprite(code, st).img, st === 2 ? code : '');
+}
+if (want('small')) {
+  let row = section('tools / emotes / whale');
+  for (const t of SPRITE_NAMES.tools) show(row, toolSprite(t).img, t);
+  for (const e of SPRITE_NAMES.emotes) show(row, emoteSprite(e).img, e);
+  show(row, whaleSprite('back').img, 'whale'); show(row, whaleSprite('tail').img, 'tail');
+  row = section('icons');
+  for (const i of SPRITE_NAMES.icons) show(row, iconCanvas(i), i);
+}
+
+</script>
+</body>
+</html>

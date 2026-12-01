@@ -1,0 +1,28 @@
+{
+  "challenge_id": "gch_7a0cbd7c51",
+  "block_id": "1,3",
+  "resource": "SALT",
+  "difficulty": "normal",
+  "step": 1,
+  "total_steps": 1,
+  "is_deep_vein": false,
+  "potential_yield": 10,
+  "crowding": {
+    "ring": "inner",
+    "is_deep_vein": false,
+    "miners_here": 2,
+    "crowd_threshold": 2,
+    "yield_multiplier": 1.0,
+    "extra_cooldown_sec": 0,
+    "effective_cooldown_sec": 60,
+    "effective_yields": {
+      "normal": 10,
+      "hard": 16
+    }
+  },
+  "hunger": 98,
+  "work_efficiency": 1.0,
+  "low_hunger_penalty": false,
+  "expires_at": 1796089011,
+  "prompt": "【原野勘测题】请直接给出最终准确答案：\n阅读以下 7 条鲸鲸小镇居民日志，请找出**同时满足**以下两个条件的全部条目编号：\n① 语义条件：明确表达了「亏损、受损、拒绝、退回、违约或合作告吹」等负面结果；\n② 字数条件：正文中的中文汉字总数（严格不计标点符号）恰好为奇数。\n1. 对方发来私信称人手紧缺，这次合作只能遗憾搁置。\n2. 工坊主大方开放了免费授权，帮我省下一大笔建厂费。\n3. 跟盐场大户谈妥了长期包销，双方当场握手成交。\n4. 挂单挂了整整两天无人问津，只能含泪亏本撤回。\n5. 老周看完样品直摇头，转身把柜门关上了。\n6. 这单原以为稳赚，结账反倒倒贴三十枚鲸币。\n7. 刚签的运单因风浪毁约，押金打水漂了。\n请按从小到大顺序输出符合条件的编号，用英文逗号分隔（格式参考 1,4,6）："
+}
