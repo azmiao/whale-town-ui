@@ -1,0 +1,17 @@
+# Copy to wrangler.toml (or deploy with --config) and fill in your own custom route.
+# Never commit personal credentials or private domains if you don't want them public.
+
+name = "whale-town-toy-relay"
+main = "cf-worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+UPSTREAM_BASE = "https://whaletown.gerdor.top"
+FILTER_BROADCAST = "true"
+STRIP_URLS = "true"
+INCLUDE_FORUM = "false"
+
+# Recommended: bind a custom HTTPS domain instead of *.workers.dev
+# routes = [
+#   { pattern = "wt-api.yourdomain.com/*", custom_domain = true }
+# ]

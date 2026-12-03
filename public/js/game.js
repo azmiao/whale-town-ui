@@ -1,6 +1,7 @@
 // The living map: camera, input, actors, event animations and rendering.
 import { state, refreshOverviewSoon } from './store.js';
 import { clamp, hashStr, truncate } from './util.js';
+import { CONFIG, sanitizeText } from './config.js';
 import { generateWorld, bakeTerrain, worldSignature, roadTier, tollTier, blockIdAtPixel, nearestWalkable, TILE, BW, BH, WORLD_W, WORLD_H } from './world.js';
 import { Actor, Effects } from './actors.js';
 import { sprite, makeCanvas, iconCanvas, whaleSprite, cropSprite, bedSprite, CROP_CODES } from './sprites.js';
@@ -69,7 +70,7 @@ export class Game {
     this.hoverActor = null;
     this.follow = null;
     this.lightMode = 'auto';
-    this.fogEnabled = true;
+    this.fogEnabled = CONFIG.defaultFog !== false;
     this.mist = makeMistSprites();
     this.recent = new Map(); // resident id -> last event time (priority for the visible cap)
     this.plots = new Map(); // farm plots learned from events + per-block counts
@@ -732,8 +733,9 @@ export class Game {
     const merchPos = this.merchants.get(ev.block_id);
     switch (ev.event_type) {
       case 'broadcast': {
+        if (CONFIG.filterBroadcast) break;
         const a = people[0];
-        if (a) { this.say(a, p.message); a.setEmote('bang', 1500); }
+        if (a) { this.say(a, sanitizeText(p.message)); a.setEmote('bang', 1500); }
         break;
       }
       case 'trade': {

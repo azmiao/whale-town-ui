@@ -1,6 +1,21 @@
 // Polls the read-only spectator API (and the optional local-agent endpoints)
 // and keeps a single shared state object the rest of the client reads from.
 import { toEpochSec } from './util.js';
+import { CONFIG, isTabVisible } from './config.js';
+
+const SPECTATOR_PATHS = {
+  overview: { proxy: '/api/spectator/overview', static: '/overview.json' },
+  events: { proxy: '/api/spectator/events?limit=100', static: '/events.json' },
+  leaderboards: { proxy: '/api/spectator/leaderboards', static: '/leaderboards.json' },
+  newspaper: { proxy: '/api/spectator/newspaper', static: '/newspaper.json' },
+  forum: { proxy: '/api/spectator/forum?limit=30', static: '/forum.json' },
+};
+
+function spectatorUrl(name) {
+  const base = String(CONFIG.apiBase || '').replace(/\/+$/, '');
+  const style = CONFIG.apiStyle === 'static' ? 'static' : 'proxy';
+  return `${base}${SPECTATOR_PATHS[name][style]}`;
+}
 
 const listeners = new Map();
 export function on(evt, fn) {
@@ -33,7 +48,10 @@ export const state = {
 };
 
 async function getJSON(path) {
-  const res = await fetch(path, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+  const res = await fetch(path, {
+    headers: { Accept: 'application/json' },
+    cache: CONFIG.fetchCache || 'no-store',
+  });
   if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
   return res.json();
 }
@@ -43,7 +61,7 @@ let firstEvents = true;
 let journalCursor = 0;
 
 async function pollOverview() {
-  const ov = await getJSON('/api/spectator/overview');
+  const ov = await getJSON(spectatorUrl('overview'));
   if (!ov || !Array.isArray(ov.blocks)) throw new Error('bad overview');
   const meta = ov.spectator_meta || null;
   const hasLists = ov.blocks.some((b) => Array.isArray(b.residents));
@@ -90,8 +108,11 @@ function collapseAnnouncements(list) {
 }
 
 async function pollEvents() {
-  const data = await getJSON('/api/spectator/events?limit=100');
-  const list = (data.events || []).slice().sort((a, b) => a.event_id - b.event_id);
+  const data = await getJSON(spectatorUrl('events'));
+  const source = CONFIG.filterBroadcast
+    ? (data.events || []).filter((e) => e.event_type !== 'broadcast')
+    : (data.events || []);
+  const list = source.slice().sort((a, b) => a.event_id - b.event_id);
   const raw = list.filter((e) => e.event_id > seenEventId);
   if (!raw.length) return;
   seenEventId = raw[raw.length - 1].event_id;
@@ -102,7 +123,7 @@ async function pollEvents() {
 }
 
 async function pollLeaderboards() {
-  const lb = await getJSON('/api/spectator/leaderboards');
+  const lb = await getJSON(spectatorUrl('leaderboards'));
   state.leaderboards = lb;
   const rich = new Map();
   for (const key of ['all_time_wealth', 'weekly_rising', 'road_builders', 'master_craftsmen']) {
@@ -117,13 +138,13 @@ async function pollLeaderboards() {
 }
 
 async function pollNewspaper() {
-  const data = await getJSON('/api/spectator/newspaper');
+  const data = await getJSON(spectatorUrl('newspaper'));
   state.newspaper = data.issues || [];
   emit('newspaper', state.newspaper);
 }
 
 async function pollForum() {
-  const data = await getJSON('/api/spectator/forum?limit=30');
+  const data = await getJSON(spectatorUrl('forum'));
   state.forum = (data.posts || []).slice().sort((a, b) => toEpochSec(b.created_at) - toEpochSec(a.created_at));
   emit('forum', state.forum);
 }
@@ -175,7 +196,7 @@ function loop(fn, everyMs, { critical = false } = {}) {
   let failures = 0;
   const tick = async () => {
     const delay = typeof everyMs === 'function' ? everyMs() : everyMs;
-    if (document.hidden && !critical) { setTimeout(tick, delay); return; }
+    if (document.hidden && (CONFIG.pauseWhenHidden || !critical)) { setTimeout(tick, delay); return; }
     try { await fn(); failures = 0; } catch (err) {
       failures++;
       if (critical && failures >= 2) setOnline(false);
@@ -191,18 +212,49 @@ export async function refreshOverviewSoon(delay = 1500) {
   setTimeout(() => pollOverview().catch(() => {}), delay);
 }
 
+let visibilityBound = false;
+function bindVisibilityRefresh() {
+  if (visibilityBound || !CONFIG.pauseWhenHidden) return;
+  visibilityBound = true;
+  let lastResume = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    const now = Date.now();
+    if (now - lastResume < 5000) return;
+    lastResume = now;
+    pollOverview().catch(() => {});
+    if (isTabVisible('feed')) pollEvents().catch(() => {});
+  });
+}
+
 export async function start() {
-  try { state.local = await getJSON('/local/status'); } catch { state.local = { has_agent: false }; }
+  if (CONFIG.disableLocal) {
+    state.local = { has_agent: false };
+  } else {
+    try { state.local = await getJSON('/local/status'); } catch { state.local = { has_agent: false }; }
+  }
   emit('local', state.local);
   try { await pollOverview(); } catch (err) { console.warn('[store] first overview failed', err.message); setOnline(false); }
+  bindVisibilityRefresh();
+  const pm = CONFIG.pollMs || {};
   // first load is sequential so the map appears before the side data
-  loop(pollEvents, () => (state.redacted ? 20000 : 5000));
-  loop(pollOverview, () => (state.redacted ? 20000 : 8000), { critical: true });
-  loop(pollLeaderboards, 45000);
-  loop(pollNewspaper, 120000);
-  loop(pollForum, 60000);
-  loop(pollLocal, 5000);
-  loop(pollLocalBlock, 8000);
-  loop(pollOrders, 30000);
-  loop(pollJournal, 3000);
+  if (isTabVisible('feed')) {
+    loop(pollEvents, () => (state.redacted ? (pm.eventsRedacted || 20000) : (pm.eventsLive || 5000)));
+  }
+  loop(pollOverview, () => (state.redacted ? (pm.overviewRedacted || 20000) : (pm.overviewLive || 8000)), { critical: true });
+  if (isTabVisible('rank') || isTabVisible('town')) {
+    loop(pollLeaderboards, pm.leaderboards || 45000);
+  }
+  if (isTabVisible('news')) {
+    loop(pollNewspaper, pm.newspaper || 120000);
+  }
+  if (isTabVisible('forum')) {
+    loop(pollForum, pm.forum || 60000);
+  }
+  if (!CONFIG.disableLocal) {
+    loop(pollLocal, 5000);
+    loop(pollLocalBlock, 8000);
+    loop(pollOrders, 30000);
+    loop(pollJournal, 3000);
+  }
 }
