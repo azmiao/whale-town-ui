@@ -16,7 +16,7 @@
 docker compose up -d --wait
 ```
 
-打开 <http://127.0.0.1:8787>。默认只对本机开放；可在 `.env` 中设置 `WT_UI_PORT=9000` 更换宿主机端口。容器默认仅观战，不包含本机角色凭证或行动日志。
+打开 <http://127.0.0.1:8787>。宿主机的 `8787` 端口默认绑定所有网卡；观景台没有登录保护，挂载凭证后请通过防火墙限制访问，或把端口映射改为 `127.0.0.1:8787:8787`。
 
 `main` 更新后，GitHub Actions 会先用 Compose 验证启动，再向 GHCR 发布 `linux/amd64` 和 `linux/arm64` 镜像，同时更新 `latest` 和 `sha-<完整提交 SHA>`。更新部署：
 
@@ -34,13 +34,9 @@ WT_UI_IMAGE=whale-town-ui:local docker compose up -d --wait
 
 #### 可选：同时监控多个居民
 
-没有凭证时直接运行 `docker compose up -d --wait`，照常观战。要监控居民，把每个居民的凭证保存为凭证目录顶层的独立 `.json` 文件（例如 `a.json`、`b.json`），然后设置 `WT_UI_CRED_DIR` 为该目录的绝对路径（可写在 `.env` 中），并加载目录挂载配置：
+Compose 会将仓库根目录下的 `./credentials/` 只读挂载到容器。目录不存在时启动会自动创建，空目录可以正常观战。
 
-```bash
-docker compose -f compose.yaml -f compose.credentials.yaml up -d --wait
-```
-
-凭证目录只读挂载；空目录仍可观战。添加、更换或移除凭证后重启服务生效。Linux 上若文件权限为 `0600`，请用文件所属的普通用户运行 Compose，并设置 `WT_UI_USER` 为其 UID/GID（如 `WT_UI_USER="$(id -u):$(id -g)"`）；不用放宽文件权限。请使用专门的凭证目录，不要把凭证放进仓库或镜像，也不要把带凭证的观景台公开到网络。
+要监控居民，建议先用自己的账号创建 `credentials/`，再把每个居民的凭证分别保存为 `credentials/a.json`、`credentials/b.json` 等文件。添加、更换或移除凭证后执行 `docker compose restart whale`。Linux 上若文件权限为 `0600`，可在 `.env` 中将 `WT_UI_USER` 设为文件所有者的 `UID:GID`，不用放宽权限。该目录已被 Git 忽略。
 
 「我的」会并列显示各居民的位置和饱食度，地图会标出在线的居民角色。点击「详情」可切换背包、当前区块的实时视野、订单和行动日志。日志如需挂载，在同一目录为各账号放置同名 `.jsonl` 文件（如 `a.jsonl`），不要混用日志。
 
