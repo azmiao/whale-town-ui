@@ -43,6 +43,7 @@ export const state = {
   events: [], // newest first
   newspaper: [],
   forum: [],
+  localAccess: 'checking',
   accounts: new Map(),
   activeResidentId: null,
   get me() { return this.accounts.get(this.activeResidentId)?.me ?? null; },
@@ -159,13 +160,70 @@ async function pollForum() {
 }
 
 const accountPath = (route, id) => `/local/${route}?resident_id=${encodeURIComponent(id)}`;
+let localRevision = 0;
+
+function setLocalAccess(access) {
+  if (state.localAccess === access) return;
+  const wasReady = state.localAccess === 'ready';
+  state.localAccess = access;
+  if (wasReady && access !== 'ready') {
+    localRevision++;
+    selection = null;
+    state.accounts.clear();
+    state.activeResidentId = null;
+    state.localBlock = null;
+    state.myOrders = [];
+    state.journal = [];
+    emit('localBlock', null);
+  }
+  emit('local');
+}
+
+async function getLocalJSON(path) {
+  const revision = localRevision;
+  const res = await fetch(path, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+  const data = await res.json();
+  if (revision !== localRevision) throw new Error('local session changed');
+  if (res.status === 401 && data.error === 'PASSWORD_REQUIRED') setLocalAccess('locked');
+  else if (res.status === 403 && data.error === 'PASSWORD_NOT_CONFIGURED') setLocalAccess('disabled');
+  if (!res.ok) throw Object.assign(new Error(`${path} -> HTTP ${res.status}`), { status: res.status });
+  return data;
+}
+
+async function loadLocalStatus() {
+  let local;
+  try {
+    local = await getLocalJSON('/local/status');
+  } catch {
+    if (state.localAccess === 'checking') setLocalAccess('unavailable');
+    return;
+  }
+  for (const account of local.accounts || []) state.accounts.set(account.resident_id, account);
+  if (state.accounts.size) selectResident(state.accounts.keys().next().value);
+  setLocalAccess('ready');
+  return true;
+}
+
+export async function unlockLocal(password, remember) {
+  const res = await fetch('/local/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password, remember }), redirect: 'error',
+  });
+  if (res.status === 401) return '安全密码不正确。';
+  if (res.status === 429) return '尝试次数过多，请等待 30 秒后重试。';
+  if (!res.ok) return '暂时无法验证，请稍后重试。';
+  if (!await loadLocalStatus()) return '无法开启会话，请确认浏览器允许本站 Cookie 后重试。';
+  pollLocal().catch(() => {});
+  pollOrders().catch(() => {});
+  pollJournal().catch(() => {});
+}
 
 async function pollLocal() {
   if (!state.accounts.size) return;
   const prevBlock = state.me?.current_block;
   await Promise.all(Array.from(state.accounts.values(), async (account) => {
     try {
-      const me = await getJSON(accountPath('me', account.resident_id));
+      const me = await getLocalJSON(accountPath('me', account.resident_id));
       if (me.resident_id !== account.resident_id) throw new Error('resident mismatch');
       account.me = me;
       account.error = false;
@@ -173,6 +231,7 @@ async function pollLocal() {
       account.error = true;
     }
   }));
+  if (!state.accounts.size) return;
   if (state.localBlock && (state.me?.starved_offline || state.localBlock.block_id !== state.me?.current_block)) {
     state.localBlock = null;
     emit('localBlock', null);
@@ -184,7 +243,7 @@ async function pollLocal() {
 async function pollLocalBlock() {
   const current = selection, me = state.me;
   if (!current || !me?.current_block || me.starved_offline) return;
-  const blk = await getJSON(accountPath('block', current.id));
+  const blk = await getLocalJSON(accountPath('block', current.id));
   if (selection !== current || state.me?.starved_offline || !blk?.block_id || blk.block_id !== state.me?.current_block) return;
   state.localBlock = blk;
   emit('localBlock', blk);
@@ -193,7 +252,7 @@ async function pollLocalBlock() {
 async function pollOrders() {
   const current = selection;
   if (!current) return;
-  const data = await getJSON(accountPath('orders', current.id));
+  const data = await getLocalJSON(accountPath('orders', current.id));
   if (selection !== current) return;
   state.myOrders = data.orders || [];
   emit('orders', state.myOrders);
@@ -202,7 +261,7 @@ async function pollOrders() {
 async function pollJournal() {
   const current = selection;
   if (!current) return;
-  const data = await getJSON(`${accountPath('journal', current.id)}&after=${current.journalCursor}`);
+  const data = await getLocalJSON(`${accountPath('journal', current.id)}&after=${current.journalCursor}`);
   if (selection !== current || !data.entries?.length || data.total <= current.journalCursor) return;
   const cursor = current.journalCursor, initial = cursor === 0;
   current.journalCursor = data.total;
@@ -274,8 +333,12 @@ export const poll = (fn, everyMs) => loop(fn, everyMs);
 
 // GET /local/<name> (read-only aliases served by server.py). null when there is no local agent.
 export async function localGet(name) {
-  if (CONFIG.disableLocal || !state.local?.has_agent) return null;
-  try { return await getJSON(`/local/${name}`); } catch { return null; }
+  const current = selection;
+  if (CONFIG.disableLocal || state.localAccess !== 'ready' || !current) return null;
+  try {
+    const data = await getLocalJSON(accountPath(name, current.id));
+    return selection === current ? data : null;
+  } catch { return null; }
 }
 
 export function setRefreshMode(mode) {
@@ -329,14 +392,9 @@ export async function loadKline(code, tier, interval) {
 
 // Replies to a forum post, read through the local agent (server.py /local/forum-replies).
 export async function loadForumReplies(postId) {
-  const res = await fetch(`/local/forum-replies?id=${encodeURIComponent(postId)}`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const e = data?.error;
-    const err = new Error((typeof e === 'string' ? e : e?.message || e?.code) || `HTTP ${res.status}`);
-    err.status = res.status;
-    throw err;
-  }
+  const current = selection;
+  const data = await getLocalJSON(`${accountPath('forum-replies', current.id)}&id=${encodeURIComponent(postId)}`);
+  if (selection !== current) throw new Error('resident changed');
   return Array.isArray(data) ? data : (data.replies || data.items || []);
 }
 
@@ -364,14 +422,9 @@ function bindVisibilityRefresh() {
 }
 
 export async function start() {
-  if (!CONFIG.disableLocal) {
-    try {
-      const local = await getJSON('/local/status');
-      for (const account of local.accounts || []) state.accounts.set(account.resident_id, account);
-      if (state.accounts.size) selectResident(state.accounts.keys().next().value);
-    } catch (err) { console.warn('[store] local status failed', err.message); }
-  }
+  const local = CONFIG.disableLocal ? null : loadLocalStatus();
   try { await pollOverview(); } catch (err) { console.warn('[store] first overview failed', err.message); setOnline(false); }
+  await local;
   bindVisibilityRefresh();
   const pm = CONFIG.pollMs || {};
   // first load is sequential so the map appears before the side data

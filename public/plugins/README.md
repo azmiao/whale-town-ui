@@ -47,10 +47,10 @@ export default {
 | :-- | :-- |
 | `api.id` / `api.options` | 插件 id；config 里的 `options`（只读） |
 | `api.env` | `{ mode, disableLocal }` |
-| `api.state` | 核心状态（只读）：`overview`、`residents`、`leaderboards`、`events`、`local`、`me` 等 |
-| `api.on(evt, fn)` | 订阅核心事件，返回取消函数。事件：`overview`、`events`、`leaderboards`、`newspaper`、`forum`、`market`、`local`、`me`、`localBlock`、`journal`、`online`、`refreshMode` |
+| `api.state` | 核心状态（只读）：`overview`、`residents`、`leaderboards`、`events`、`localAccess`、`activeResidentId`、`me` 等 |
+| `api.on(evt, fn)` | 订阅核心事件，返回取消函数。事件：`overview`、`events`、`leaderboards`、`newspaper`、`forum`、`market`、`local`、`accounts`、`localBlock`、`journal`、`online`、`refreshMode` |
 | `api.poll(fn, ms)` | 定时任务（最短 5 秒），返回 `stop()`；页面隐藏时暂停、失败自动退避、遵守用户选的刷新档位。`fn` 抛错算一次失败 |
-| `api.local.get(name)` | 读 `/local/<name>`；没有本机角色或在 Toy 里返回 `null` |
+| `api.local.get(name)` | 读取当前选中居民的 `/local/<name>`；未登录、没有选中居民或在 Toy 里返回 `null` |
 | `api.ui.addTab({ id, label, icon, render })` | 新增侧栏页签（`icon` 用核心图标名，比如 `trophy`、`scroll`、`chart`） |
 | `api.ui.addRankTab({ id, label, render })` | 在「天梯」里新增一个子榜单 |
 | `api.ui.requestRender()` | 当前正显示本插件的页签/子榜单时重画 |

@@ -16,17 +16,21 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from collections import deque
 from dataclasses import dataclass
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -66,6 +70,12 @@ POST_ID_RE = re.compile(r"^fp_[A-Za-z0-9_-]{4,32}$")
 # Response keys containing any of these are blanked before anything reaches the browser.
 SENSITIVE_KEY_PARTS = ("token", "secret", "password", "passwd", "authorization", "api_key", "apikey", "cookie")
 
+SESSION_COOKIE = "__Secure-wt-ui-session"
+SESSION_SECONDS = 30 * 24 * 60 * 60
+_session_key = secrets.token_bytes(32)
+_login_failures = deque()
+_login_lock = threading.Lock()
+
 _cache: dict = {}
 _cache_lock = threading.Lock()
 
@@ -101,6 +111,7 @@ class Config:
     upstream = "https://whaletown.gerdor.top"
     cred_file = Path(os.environ.get("WT_CRED_FILE", str(Path.home() / ".whale-town" / "credentials.json")))
     cred_dir = os.environ.get("WT_CRED_DIR") or None
+    password = os.environ.get("WT_UI_PASSWORD", "").encode()
     accounts: dict[str, Account] = {}
 
     @classmethod
@@ -220,18 +231,77 @@ class Handler(BaseHTTPRequestHandler):
         if os.environ.get("WT_UI_VERBOSE"):
             super().log_message(fmt, *args)
 
-    def _send(self, status, body, ctype):
+    def _send(self, status, body, ctype, headers=()):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _json(self, status, obj):
-        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+    def _json(self, status, obj, headers=()):
+        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8", headers)
+
+    def _has_session(self):
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+        except CookieError:
+            return False
+        if not cookie:
+            return False
+        expires, _, signature = cookie.value.partition(".")
+        if not (expires.isascii() and expires.isdecimal() and len(expires) <= 12
+                and int(expires) > time.time() and signature.isascii()):
+            return False
+        return hmac.compare_digest(signature, hmac.digest(_session_key, expires.encode(), "sha256").hex())
+
+    def do_POST(self):
+        self.close_connection = True
+        if self.path != "/local/login":
+            return self._json(404, {"error": "NOT_FOUND"})
+        if not Config.password:
+            return self._json(403, {"error": "PASSWORD_NOT_CONFIGURED"})
+        if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
+            return self._json(415, {"error": "EXPECTED_JSON"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8192:
+                raise ValueError
+            self.connection.settimeout(5)
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict) or not isinstance(data.get("password"), str):
+                raise ValueError
+            password = data["password"].encode()
+        except (ValueError, TimeoutError):
+            return self._json(400, {"error": "INVALID_LOGIN"})
+
+        with _login_lock:
+            now = time.monotonic()
+            while _login_failures and now - _login_failures[0] >= 30:
+                _login_failures.popleft()
+            if len(_login_failures) >= 10:
+                result = 429
+            elif not hmac.compare_digest(password, Config.password):
+                _login_failures.append(now)
+                result = 401
+            else:
+                result = 200
+        if result == 429:
+            return self._json(429, {"error": "TOO_MANY_ATTEMPTS"}, (("Retry-After", "30"),))
+        if result == 401:
+            return self._json(401, {"error": "INVALID_PASSWORD"})
+
+        expires = str(int(time.time()) + SESSION_SECONDS)
+        signature = hmac.digest(_session_key, expires.encode(), "sha256").hex()
+        cookie = f"{SESSION_COOKIE}={expires}.{signature}; Path=/local/; HttpOnly; Secure; SameSite=Strict"
+        if data.get("remember") is True:
+            cookie += f"; Max-Age={SESSION_SECONDS}"
+        return self._json(200, {"ok": True}, (("Set-Cookie", cookie),))
 
     def do_HEAD(self):
         self.do_GET()
@@ -246,6 +316,13 @@ class Handler(BaseHTTPRequestHandler):
             status, body = upstream_get(path, sanitize_query(query, allowed), ttl)
             return self._send(status, body, "application/json; charset=utf-8")
 
+        if path.startswith("/local/"):
+            if Config.password:
+                if not self._has_session():
+                    return self._json(401, {"error": "PASSWORD_REQUIRED"})
+            elif Config.accounts:
+                return self._json(403, {"error": "PASSWORD_NOT_CONFIGURED"})
+
         if path == "/local/status":
             accounts = [{"resident_id": a.resident_id, "nickname": a.nickname} for a in Config.accounts.values()]
             return self._json(200, {
@@ -255,8 +332,12 @@ class Handler(BaseHTTPRequestHandler):
                 "upstream": Config.upstream,
             })
 
-        if path in LOCAL_AUTHED or path == "/local/journal":
+        if path in LOCAL_AUTHED or path in ("/local/journal", "/local/forum-replies"):
             params = urllib.parse.parse_qs(query, keep_blank_values=True)
+            if path == "/local/forum-replies":
+                post_id = (params.get("id") or [""])[0].strip()
+                if not POST_ID_RE.match(post_id):
+                    return self._json(400, {"error": "INVALID_POST_ID"})
             ids = params.get("resident_id")
             account = Config.accounts.get(ids[0]) if ids else next(iter(Config.accounts.values()), None)
             if not account:
@@ -269,18 +350,12 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     after = 0
                 return self._json(200, read_journal(account.journal, after))
-            up_path, ttl = LOCAL_AUTHED[path]
-            status, body = upstream_get(up_path, "", ttl, account)
-            return self._send(status, body, "application/json; charset=utf-8")
-
-        if path == "/local/forum-replies":
-            post_id = (urllib.parse.parse_qs(query).get("id") or [""])[0].strip()
-            if not POST_ID_RE.match(post_id):
-                return self._json(400, {"error": "INVALID_POST_ID"})
-            account = next(iter(Config.accounts.values()), None)
-            if not account:
-                return self._json(404, {"error": "NO_LOCAL_AGENT"})
-            status, body = upstream_get(f"/forum/posts/{post_id}/replies", "limit=50&offset=0", 20, account)
+            if path == "/local/forum-replies":
+                up_path, ttl, query = f"/forum/posts/{post_id}/replies", 20, "limit=50&offset=0"
+            else:
+                up_path, ttl = LOCAL_AUTHED[path]
+                query = ""
+            status, body = upstream_get(up_path, query, ttl, account)
             return self._send(status, body, "application/json; charset=utf-8")
 
         return self._static(path)
@@ -320,6 +395,8 @@ def main():
     print(f"鲸鲸小镇像素观景台  http://{args.host}:{args.port}")
     print(f"   upstream: {Config.upstream}")
     print(f"   本地角色: {len(Config.accounts)} 位" if Config.accounts else "   本地角色: 未检测到凭证（仅观战模式）")
+    if Config.accounts and not Config.password:
+        print("   「我的」已禁用：请设置 WT_UI_PASSWORD 后重启")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
