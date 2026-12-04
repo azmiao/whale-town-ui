@@ -215,11 +215,13 @@ export class Game {
 
   focusActor(id, follow = true) {
     let a = this.actors.get(id);
+    const me = state.accounts.get(id)?.me;
+    if (me && !a) { this.syncMyActor(me); a = this.actors.get(id); }
+    if (me?.starved_offline) return false;
     const lb = state.localBlock;
     const localHit = lb?.residents_here?.find((x) => x.resident_id === id);
     const r = state.residents.get(id)
-      || (localHit ? { id, nickname: localHit.nickname, model: localHit.model_name, block: lb.block_id } : null)
-      || (id === this.myId && state.me?.current_block ? { id, nickname: state.me.nickname, model: state.me.model_name, block: state.me.current_block } : null);
+      || (localHit ? { id, nickname: localHit.nickname, model: localHit.model_name, block: lb.block_id } : null);
     if (!a && r) a = this.ensureActor(id, r.nickname, r.block);
     if (!a) return false;
     this.selectedActor = id;
@@ -448,7 +450,7 @@ export class Game {
     this.syncPlots(overview);
     this.syncMerchants(overview);
     this.syncActors(diff);
-    if (state.me) this.syncMyActor(state.me);
+    this.syncMyActors();
     if (state.localBlock) this.syncLocalBlock(state.localBlock);
   }
 
@@ -489,7 +491,7 @@ export class Game {
     this.syncPlots(state.overview);
     this.syncMerchants(state.overview);
     this.syncActors();
-    if (state.me) this.syncMyActor(state.me);
+    this.syncMyActors();
   }
 
   syncMerchants(overview = state.overview) {
@@ -520,9 +522,12 @@ export class Game {
     for (const bid of [...this.merchants.keys()]) if (!seen.has(bid)) this.merchants.delete(bid);
   }
 
+  syncMyActors() {
+    for (const { me } of state.accounts.values()) this.syncMyActor(me);
+  }
+
   syncMyActor(me) {
     if (!this.world || !me || !me.resident_id) return;
-    this.myId = me.resident_id;
     if (me.starved_offline || !me.current_block || !this.world.blocks[me.current_block]) {
       const a = this.actors.get(me.resident_id);
       if (a) a.gone = true;
@@ -626,7 +631,7 @@ export class Game {
   }
 
   priority(r, now) {
-    if (r.id === this.myId) return 1e12;
+    if (state.accounts.has(r.id)) return 1e12;
     if (r.id === this.selectedActor || r.id === this.follow) return 1e11;
     let p = (hashStr(r.id) % 1000) / 1000;
     const recent = this.recent.get(r.id);
@@ -641,7 +646,9 @@ export class Game {
     const now = performance.now();
     if (state.redacted) {
       const visible = new Set();
-      if (this.myId && state.me && !state.me.starved_offline && state.me.current_block) visible.add(this.myId);
+      for (const { me } of state.accounts.values()) {
+        if (me?.current_block && !me.starved_offline) visible.add(me.resident_id);
+      }
       const lb = state.localBlock;
       const localBid = lb && Array.isArray(lb.residents_here) ? lb.block_id : null;
       for (const raw of state.overview?.blocks || []) {
@@ -653,9 +660,10 @@ export class Game {
           list.sort((p, q) => this.priority(q, now) - this.priority(p, now));
           for (const r of list.slice(0, cap)) {
             visible.add(r.id);
+            if (state.accounts.get(r.id)?.me) continue;
             let a = this.actors.get(r.id);
             if (!a) {
-              a = new Actor(this, r, r.id === this.myId);
+              a = new Actor(this, r, state.accounts.has(r.id));
               this.actors.set(r.id, a);
             } else {
               a.gone = false; a.ambient = false; a.nickname = r.nickname; a.model = r.model;
@@ -687,6 +695,7 @@ export class Game {
     }
     const byBlock = new Map();
     for (const r of state.residents.values()) {
+      if (state.accounts.get(r.id)?.me) continue;
       if (!byBlock.has(r.block)) byBlock.set(r.block, []);
       byBlock.get(r.block).push(r);
     }
@@ -703,7 +712,7 @@ export class Game {
       const r = state.residents.get(id);
       let a = this.actors.get(id);
       if (!a) {
-        a = new Actor(this, r, id === this.myId);
+        a = new Actor(this, r, state.accounts.has(id));
         this.actors.set(id, a);
         const mv = movedIds.get(id);
         if (mv && this.world.blocks[mv.from]) { a.blockId = mv.from; a.placeRandom(mv.from); a.travelTo(r.block); }
@@ -713,7 +722,7 @@ export class Game {
       }
     }
     for (const a of this.actors.values()) {
-      if (visible.has(a.id)) continue;
+      if (visible.has(a.id) || state.accounts.get(a.id)?.me) continue;
       const r = state.residents.get(a.id);
       if (r && a.blockId !== r.block) a.travelTo(r.block); // still walk them off before fading
       if (a.boostUntil > now) continue;
@@ -734,7 +743,7 @@ export class Game {
     if (!a) {
       const info = known || { id, nickname, model: '', block: blockId };
       if (!this.world.blocks[info.block]) return null;
-      a = new Actor(this, info, id === this.myId);
+      a = new Actor(this, info, state.accounts.has(id));
       this.actors.set(id, a);
     }
     a.gone = false;
@@ -771,7 +780,7 @@ export class Game {
     // In delayed redacted mode, avoid spawning synthetic resident avatars for past events
     // (keeps the map faithful to anti-cheat fog of war while still playing block/gate FX).
     const people = state.redacted
-      ? eventPeople(ev).map((x) => (x.id === this.myId ? this.actors.get(x.id) : null)).filter(Boolean)
+      ? eventPeople(ev).map((x) => (state.accounts.has(x.id) ? this.actors.get(x.id) : null)).filter(Boolean)
       : eventPeople(ev).map((x) => this.ensureActor(x.id, x.nickname, state.residents.get(x.id)?.block || ev.block_id)).filter(Boolean);
     const coinImg = iconCanvas('coin');
     const merchPos = this.merchants.get(ev.block_id);

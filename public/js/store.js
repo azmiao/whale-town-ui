@@ -43,8 +43,9 @@ export const state = {
   events: [], // newest first
   newspaper: [],
   forum: [],
-  local: { has_agent: false },
-  me: null,
+  accounts: new Map(),
+  activeResidentId: null,
+  get me() { return this.accounts.get(this.activeResidentId)?.me ?? null; },
   localBlock: null,
   myOrders: [],
   journal: [],
@@ -66,7 +67,7 @@ async function getJSON(path) {
 
 let seenEventId = 0;
 let firstEvents = true;
-let journalCursor = 0;
+let selection = null;
 
 async function pollOverview() {
   const ov = await getJSON(spectatorUrl('overview'));
@@ -157,41 +158,70 @@ async function pollForum() {
   emit('forum', state.forum);
 }
 
+const accountPath = (route, id) => `/local/${route}?resident_id=${encodeURIComponent(id)}`;
+
 async function pollLocal() {
-  if (!state.local.has_agent) return;
-  const me = await getJSON('/local/me');
+  if (!state.accounts.size) return;
   const prevBlock = state.me?.current_block;
-  state.me = me;
-  if (me.starved_offline && state.localBlock) { state.localBlock = null; emit('localBlock', null); }
-  emit('me', me);
-  if (prevBlock && me.current_block && prevBlock !== me.current_block) {
-    pollLocalBlock().catch(() => {});
+  await Promise.all(Array.from(state.accounts.values(), async (account) => {
+    try {
+      const me = await getJSON(accountPath('me', account.resident_id));
+      if (me.resident_id !== account.resident_id) throw new Error('resident mismatch');
+      account.me = me;
+      account.error = false;
+    } catch {
+      account.error = true;
+    }
+  }));
+  if (state.localBlock && (state.me?.starved_offline || state.localBlock.block_id !== state.me?.current_block)) {
+    state.localBlock = null;
+    emit('localBlock', null);
   }
+  emit('accounts');
+  if (prevBlock !== state.me?.current_block && state.me?.current_block) pollLocalBlock().catch(() => {});
 }
 
 async function pollLocalBlock() {
-  if (!state.local.has_agent || state.me?.starved_offline) return;
-  const blk = await getJSON('/local/block');
-  if (!blk || !blk.block_id) return;
+  const current = selection, me = state.me;
+  if (!current || !me?.current_block || me.starved_offline) return;
+  const blk = await getJSON(accountPath('block', current.id));
+  if (selection !== current || state.me?.starved_offline || !blk?.block_id || blk.block_id !== state.me?.current_block) return;
   state.localBlock = blk;
   emit('localBlock', blk);
 }
 
 async function pollOrders() {
-  if (!state.local.has_agent) return;
-  const data = await getJSON('/local/orders');
+  const current = selection;
+  if (!current) return;
+  const data = await getJSON(accountPath('orders', current.id));
+  if (selection !== current) return;
   state.myOrders = data.orders || [];
   emit('orders', state.myOrders);
 }
 
 async function pollJournal() {
-  if (!state.local.has_agent) return;
-  const data = await getJSON(`/local/journal?after=${journalCursor}`);
-  if (!data.entries || !data.entries.length) return;
-  const initial = journalCursor === 0;
-  journalCursor = data.total;
-  state.journal = [...state.journal, ...data.entries].slice(-300);
-  emit('journal', { fresh: data.entries, initial });
+  const current = selection;
+  if (!current) return;
+  const data = await getJSON(`${accountPath('journal', current.id)}&after=${current.journalCursor}`);
+  if (selection !== current || !data.entries?.length || data.total <= current.journalCursor) return;
+  const cursor = current.journalCursor, initial = cursor === 0;
+  current.journalCursor = data.total;
+  const fresh = data.entries.filter((e) => e.n > cursor);
+  state.journal = [...state.journal, ...fresh].slice(-300);
+  emit('journal', { fresh, initial });
+}
+
+export function selectResident(id) {
+  if (!state.accounts.has(id) || state.activeResidentId === id) return;
+  const switching = selection !== null;
+  selection = { id, journalCursor: 0 };
+  state.activeResidentId = id;
+  state.localBlock = null;
+  state.myOrders = [];
+  state.journal = [];
+  emit('local');
+  emit('localBlock', null);
+  if (switching) for (const poll of [pollLocalBlock, pollOrders, pollJournal]) poll().catch(() => {});
 }
 
 function setOnline(v) {
@@ -334,12 +364,13 @@ function bindVisibilityRefresh() {
 }
 
 export async function start() {
-  if (CONFIG.disableLocal) {
-    state.local = { has_agent: false };
-  } else {
-    try { state.local = await getJSON('/local/status'); } catch { state.local = { has_agent: false }; }
+  if (!CONFIG.disableLocal) {
+    try {
+      const local = await getJSON('/local/status');
+      for (const account of local.accounts || []) state.accounts.set(account.resident_id, account);
+      if (state.accounts.size) selectResident(state.accounts.keys().next().value);
+    } catch (err) { console.warn('[store] local status failed', err.message); }
   }
-  emit('local', state.local);
   try { await pollOverview(); } catch (err) { console.warn('[store] first overview failed', err.message); setOnline(false); }
   bindVisibilityRefresh();
   const pm = CONFIG.pollMs || {};
