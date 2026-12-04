@@ -394,7 +394,9 @@ function renderMe() {
     html += '<div class="card"><dl class="kv">';
     if (sk) {
       const vehicles = (sk.capabilities?.allowed_vehicle_recipes || []).map((v) => VEHICLE_NAME[v] || v).join('、') || '无';
-      const cookTier = sk.capabilities?.max_dish_tier ?? 0;
+      const cookTier = sk.capabilities?.max_dish_tier
+        ?? (Math.max(0, ...(sk.unlocked || []).filter((u) => u.branch === 'cooking').map((u) => Number(u.tier) || 0))
+          || ((sk.capabilities?.allowed_dish_codes?.length || 0) > 0 ? 1 : 0));
       html += `<dt>园艺等级</dt><dd>Lv.${sk.horticulture_level ?? 0}（已收集 ${sk.submitted_crops_count ?? 0} 种作物）</dd>`;
       html += `<dt>农耕权限</dt><dd>${sk.capabilities?.can_plant_seed ? `可种田（公地上限 ${sk.capabilities.public_plot_limit ?? 0} 块）` : '未解锁种植技能'}</dd>`;
       html += `<dt>烹饪资质</dt><dd>${cookTier > 0 ? `可烹 T1~T${cookTier} 料理` : '未解锁烹饪'}（累计 ${fmtNum(me.total_cook_count || 0)} 锅）</dd>`;
