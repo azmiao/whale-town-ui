@@ -24,12 +24,17 @@ jobs:
       - name: Smoke test with Compose
         env:
           WT_UI_IMAGE: whale-town-ui:smoke
+          WT_UI_PASSWORD: compose-smoke-test-only
         run: |
           docker buildx build --platform linux/amd64 --load --tag "$WT_UI_IMAGE" .
           trap 'docker compose logs; docker compose down' EXIT
           docker compose up --detach --wait --wait-timeout 30 --pull never
           curl --fail --silent --show-error http://127.0.0.1:8787/gallery.html >/dev/null
-          curl --fail --silent --show-error http://127.0.0.1:8787/local/status | jq -e '.has_agent == false'
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/local/status)" = 401
+          cookie=$(curl --fail --silent --show-error -D - -o /dev/null \
+            -H 'Content-Type: application/json' --data "{\"password\":\"$WT_UI_PASSWORD\"}" \
+            http://127.0.0.1:8787/local/login | tr -d '\r' | sed -n 's/^Set-Cookie: \([^;]*\).*/\1/p')
+          curl --fail --silent --show-error -H "Cookie: $cookie" http://127.0.0.1:8787/local/status | jq -e '.has_agent == false'
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
