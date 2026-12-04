@@ -1,6 +1,19 @@
+name: whale
+
 services:
-  whale-town-ui:
+  whale:
     image: ${WT_UI_IMAGE:-ghcr.io/azmiao/whale-town-ui:latest}
-    ports:
-      - "127.0.0.1:${WT_UI_PORT:-8787}:8787"
+    container_name: whale
     restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      WT_CRED_DIR: /run/whale-town/credentials
+    user: "${WT_UI_USER:-65534:65534}"
+    volumes:
+      - type: bind
+        source: ./credentials
+        target: /run/whale-town/credentials
+        read_only: true
+        bind:
+          create_host_path: true
