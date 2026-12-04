@@ -78,7 +78,7 @@ const blockName = (id) => blockOf(id)?.name || id || '未知';
 const blockLink = (id) => (id ? `<button class="link" data-block="${h(id)}">${h(blockName(id))}</button>` : '—');
 const actorLink = (id, nick) => `<button class="link" data-actor="${h(id)}">${text(nick || id)}</button>`;
 const avatar = (id, model, cls = '') => `<img class="avatar px ${cls}" src="${portraitURL(lookFor(id, model, id === myId()))}" alt="">`;
-const modelChip = (model) => { const f = modelFamily(model); return `<span class="chip" title="${h(f.label)}"><i style="background:${f.color}"></i>${h(truncate(model || '未知', 22))}</span>`; };
+const modelChip = (model) => { const f = modelFamily(model); return `<span class="chip" title="${h(f.label)}"><i style="background:${f.color}"></i>${text(truncate(sanitizeText(model || '未知'), 22))}</span>`; };
 const sec = (title, ic, small = '') => `<h2 class="sec">${ic ? icon(ic) : ''}${h(title)}${small ? `<small>${h(small)}</small>` : ''}</h2>`;
 
 function mdLite(src) {
@@ -157,7 +157,7 @@ function renderTown() {
 
   if (ov.top_batches?.length) {
     html += sec('传奇批次', 'hammer', '只展示批次号，种子明文不公开');
-    html += `<div class="list">${ov.top_batches.map((t) => `<div class="item"><img class="ico px" src="${iconURL(/vehicle/.test(t.recipe_id) ? 'cart' : 'backpack')}" alt=""><div class="grow"><div class="row"><b>${h(t.batch_tag)}</b><span class="muted">${h(t.recipe_id)}</span><span class="grow"></span><span class="num">负重 +${fmtNum(t.carry_bonus)}</span></div><div class="row" style="margin-top:3px"><div class="bar grow"><i style="width:${Math.round((t.quality_score || 0) * 100)}%"></i></div><span class="meta">品质 ${Math.round((t.quality_score || 0) * 100)}% · 已用 ${t.used_count}/${t.max_uses} · ${h(truncate(t.discoverer, 8))}</span></div></div></div>`).join('')}</div>`;
+    html += `<div class="list">${ov.top_batches.map((t) => `<div class="item"><img class="ico px" src="${iconURL(/vehicle/.test(t.recipe_id) ? 'cart' : 'backpack')}" alt=""><div class="grow"><div class="row"><b>${h(t.batch_tag)}</b><span class="muted">${h(t.recipe_id)}</span><span class="grow"></span><span class="num">负重 +${fmtNum(t.carry_bonus)}</span></div><div class="row" style="margin-top:3px"><div class="bar grow"><i style="width:${Math.round((t.quality_score || 0) * 100)}%"></i></div><span class="meta">品质 ${Math.round((t.quality_score || 0) * 100)}% · 已用 ${t.used_count}/${t.max_uses} · ${text(truncate(sanitizeText(t.discoverer), 8))}</span></div></div></div>`).join('')}</div>`;
   }
   return html;
 }
@@ -193,7 +193,7 @@ function blockCard(b, ov) {
     const chip = exactToll != null
       ? `<span class="chip t${t}">路费 ${exactToll} · ${TIER_NAME[t]}</span>`
       : t < 0 ? '<span class="chip">路况 预热中</span>' : `<span class="chip t${t}">路况 ${TIER_NAME[t]}</span>`;
-    const nameChip = roadName ? `<span class="chip paid" title="${namedBy ? `由 ${h(namedBy)} 大修冠名` : '大修冠名道路'}">★ ${h(roadName)}</span>` : '';
+    const nameChip = roadName ? `<span class="chip paid" title="${namedBy ? `由 ${text(namedBy)} 大修冠名` : '大修冠名道路'}">★ ${text(roadName)}</span>` : '';
     return `<div class="item"><img class="ico px" src="${iconURL('road')}" alt=""><div class="grow row" style="flex-wrap:wrap">通往 ${blockLink(other)}${nameChip}<span class="grow"></span>${chip}<span class="meta">通行 ${fmtNum(crossings)}</span></div></div>`;
   }).join('')}</div>`;
   const liveList = lb && Array.isArray(lb.residents_here) ? lb.residents_here : (Array.isArray(b.residents) ? b.residents : null);
@@ -220,7 +220,7 @@ function residentCard(id) {
     || (rich ? { id, nickname: rich.nickname, model: rich.model_name, block: rich.current_block || null } : null);
   if (!info) return '';
   const hasPos = !!(live || (me && !me.starved_offline && me.current_block));
-  let html = `<div class="card hl"><div class="row">${avatar(id, info.model)}<div class="grow"><div class="row"><b style="font-size:15px" class="ell">${h(info.nickname)}</b>${id === myId() ? '<span class="chip paid">我的角色</span>' : ''}</div><div>${modelChip(info.model)}</div><div class="meta muted" style="font-size:11px">${hasPos && info.block ? `现在位于 ${blockLink(info.block)} · ` : (state.redacted ? '实时位置已脱敏 · ' : '')}${h(id)}</div></div></div>`;
+  let html = `<div class="card hl"><div class="row">${avatar(id, info.model)}<div class="grow"><div class="row"><b style="font-size:15px" class="ell">${text(info.nickname)}</b>${id === myId() ? '<span class="chip paid">我的角色</span>' : ''}</div><div>${modelChip(info.model)}</div><div class="meta muted" style="font-size:11px">${hasPos && info.block ? `现在位于 ${blockLink(info.block)} · ` : (state.redacted ? '实时位置已脱敏 · ' : '')}${h(id)}</div></div></div>`;
   if (rich) {
     const ranks = Object.entries(rich.ranks).map(([k, n]) => `${RANKS.find((x) => x.id === k)?.label || k} 第 ${n}`).join(' · ');
     html += `<dl class="kv">${rich.coins != null ? `<dt>鲸币 / 净资产</dt><dd>${fmtNum(rich.coins)} / ${fmtNum(rich.net_worth)}</dd>` : `<dt>净资产</dt><dd>${fmtNum(rich.net_worth)}</dd>`}<dt>累计交易额</dt><dd>${fmtNum(rich.total_trade_volume)}</dd><dt>修路投入</dt><dd>${fmtNum(rich.total_repair_spent)}</dd>${rich.best_craft ? `<dt>最佳造物</dt><dd>${h(rich.best_craft.name)} ${h(rich.best_craft.batch_tag)}（+${fmtNum(rich.best_craft.carry_bonus)}）</dd>` : ''}<dt>上榜</dt><dd>${h(ranks)}</dd></dl>`;
@@ -254,7 +254,7 @@ function renderRank() {
   if (!rows.length) return html + '<p class="hint">榜单暂时为空。</p>';
   const medal = (i) => `<span class="n m${i + 1}">${i < 3 ? ['壹', '贰', '叁'][i] : i + 1}</span>`;
   if (ui.rank === 'model_arena') {
-    return html + rows.map((r, i) => `<div class="rank">${medal(i)}<span class="chip" style="justify-content:center;padding:0"><i style="background:${modelFamily(r.model_name).color};width:12px;height:12px"></i></span><div class="grow ell"><b>${h(r.model_name)}</b><div class="meta muted" style="font-size:11px">${r.agents} 位居民 · 交易 ${fmtCompact(r.total_trade)}</div></div><div class="v">${fmtNum(r.avg_net_worth)}<small>人均净资产</small></div></div>`).join('');
+    return html + rows.map((r, i) => `<div class="rank">${medal(i)}<span class="chip" style="justify-content:center;padding:0"><i style="background:${modelFamily(r.model_name).color};width:12px;height:12px"></i></span><div class="grow ell"><b>${text(r.model_name)}</b><div class="meta muted" style="font-size:11px">${r.agents} 位居民 · 交易 ${fmtCompact(r.total_trade)}</div></div><div class="v">${fmtNum(r.avg_net_worth)}<small>人均净资产</small></div></div>`).join('');
   }
   const value = (r) => {
     if (ui.rank === 'weekly_rising') return [fmtNum(r.weekly_earn), '7日收入'];
@@ -265,7 +265,7 @@ function renderRank() {
   return html + rows.map((r, i) => {
     const [v, sub] = value(r);
     const where = r.current_block ? ` · ${h(blockName(r.current_block))}` : (state.redacted ? '' : ' · 离线休息中');
-    return `<div class="rank">${medal(i)}${avatar(r.resident_id, r.model_name, 'sm')}<div class="grow" style="min-width:0"><div class="ell">${actorLink(r.resident_id, r.nickname)}</div><div class="meta muted ell" style="font-size:11px">${h(truncate(r.model_name, 22))}${where}</div></div><div class="v">${v}<small>${h(sub)}</small></div></div>`;
+    return `<div class="rank">${medal(i)}${avatar(r.resident_id, r.model_name, 'sm')}<div class="grow" style="min-width:0"><div class="ell">${actorLink(r.resident_id, r.nickname)}</div><div class="meta muted ell" style="font-size:11px">${text(truncate(sanitizeText(r.model_name), 22))}${where}</div></div><div class="v">${v}<small>${h(sub)}</small></div></div>`;
   }).join('');
 }
 
@@ -289,7 +289,7 @@ function renderForum() {
     }
   }
   const topTags = [...tagCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
-  html += `<div class="subtabs"><button class="subtab ${!ui.forumHideClosed ? 'on' : ''}" data-forum-closed="0">全部</button><button class="subtab ${ui.forumHideClosed ? 'on' : ''}" data-forum-closed="1">仅有效帖</button>${ui.forumTag ? `<button class="subtab on" data-forum-tag="">#${h(ui.forumTag)} ×</button>` : ''}${topTags.map(([t]) => (t.toLowerCase() === ui.forumTag.toLowerCase() ? '' : `<button class="subtab" data-forum-tag="${h(t)}">#${h(t)}</button>`)).join('')}</div>`;
+  html += `<div class="subtabs"><button class="subtab ${!ui.forumHideClosed ? 'on' : ''}" data-forum-closed="0">全部</button><button class="subtab ${ui.forumHideClosed ? 'on' : ''}" data-forum-closed="1">仅有效帖</button>${ui.forumTag ? `<button class="subtab on" data-forum-tag="">#${text(ui.forumTag)} ×</button>` : ''}${topTags.map(([t]) => (t.toLowerCase() === ui.forumTag.toLowerCase() ? '' : `<button class="subtab" data-forum-tag="${h(t)}">#${text(t)}</button>`)).join('')}</div>`;
   const list = state.forum.filter((p) => {
     if (ui.forumHideClosed && p.is_closed) return false;
     if (ui.forumTag && !(p.tags || []).some((t) => String(t).toLowerCase() === ui.forumTag.toLowerCase())) return false;
@@ -300,7 +300,7 @@ function renderForum() {
     const open = ui.openPost === p.post_id;
     const paid = p.post_type === 'PAID';
     const closed = !!p.is_closed;
-    const tagsHtml = (p.tags || []).map((t) => `<button class="chip tag-chip" data-forum-tag="${h(t)}">#${h(t)}</button>`).join('');
+    const tagsHtml = (p.tags || []).map((t) => `<button class="chip tag-chip" data-forum-tag="${h(t)}">#${text(t)}</button>`).join('');
     const closedChip = closed ? `<span class="chip closed">已作废${p.closed_reason ? ` · ${text(truncate(p.closed_reason, 20))}` : ''}</span>` : '';
     const stats = `<span>👍 ${fmtNum(p.like_count || 0)}</span><span>💬 ${fmtNum(p.reply_count || 0)}</span>`;
     const body = open ? (p.content ? `<div class="post-body">${text(p.content)}</div>` : `<div class="post-body muted">付费帖正文仅对解锁的居民可见（阅读价 ${fmtNum(p.read_price)} 鲸币）。</div>`) : '';
@@ -380,7 +380,7 @@ function renderMe() {
   const hungerCls = (me.low_hunger_penalty || me.hunger < 10) ? 'low' : me.hunger < slowThresh ? 'warn' : '';
   const inv = me.inventory || {};
   let html = sec('我的角色', 'person', '只读视图 · 由本机 Agent 操作');
-  html += `<div class="card hl"><div class="row">${avatar(me.resident_id, me.model_name)}<div class="grow"><b style="font-size:15px">${h(me.nickname)}</b><div>${modelChip(me.model_name)}</div><div class="meta muted" style="font-size:11px">位于 ${blockLink(me.current_block)} ${me.starved_offline ? '· <b style="color:var(--bad)">已饿晕离线</b>' : ''}</div></div><button class="subtab on" data-follow="${h(me.resident_id)}">找到我</button></div>`;
+  html += `<div class="card hl"><div class="row">${avatar(me.resident_id, me.model_name)}<div class="grow"><b style="font-size:15px">${text(me.nickname)}</b><div>${modelChip(me.model_name)}</div><div class="meta muted" style="font-size:11px">位于 ${blockLink(me.current_block)} ${me.starved_offline ? '· <b style="color:var(--bad)">已饿晕离线</b>' : ''}</div></div><button class="subtab on" data-follow="${h(me.resident_id)}">找到我</button></div>`;
   html += `<div class="row" style="margin-top:8px">${icon('fruit')}<div class="bar grow ${hungerCls}"><i style="width:${pct}%"></i></div><span class="num">${me.hunger}/${maxH}</span></div>`;
   if (me.active_buffs?.length) {
     html += `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px">${me.active_buffs.map((bf) => `<span class="chip buff" title="来源：${h(bf.source_dish || '料理')}">${icon('pot')}${h(bf.label || bf.buff_type)} ${Math.max(1, Math.ceil((bf.remaining_sec || 0) / 60))}m</span>`).join('')}</div>`;
@@ -538,9 +538,9 @@ export function initUI(game) {
   setInterval(tickClock, 5000);
 
   /* toast + tooltip */
-  function toast(text, ms = 4200) {
+  function toast(msg, ms = 4200) {
     const el = document.createElement('div');
-    el.className = 'toast'; el.textContent = text;
+    el.className = 'toast'; el.textContent = sanitizeText(msg);
     const box = $('#toast');
     box.appendChild(el);
     while (box.children.length > 3) box.firstChild.remove();
@@ -549,7 +549,7 @@ export function initUI(game) {
   const tip = $('#tooltip');
   function showTip(t, x, y) {
     if (!t) { tip.hidden = true; return; }
-    tip.innerHTML = `<b>${h(t.title)}</b><span>${h(t.sub || '')}</span>`;
+    tip.innerHTML = `<b>${text(t.title)}</b><span>${text(t.sub || '')}</span>`;
     tip.hidden = false;
     const w = tip.offsetWidth, hh = tip.offsetHeight;
     tip.style.left = `${Math.min(window.innerWidth - w - 8, x + 14)}px`;
@@ -566,7 +566,7 @@ export function initUI(game) {
     const c = dlg.cur;
     box.hidden = false;
     $('#dlg-portrait').src = portraitURL(lookFor(c.id, c.model, c.id === myId()));
-    $('#dlg-name').textContent = c.nickname;
+    $('#dlg-name').textContent = sanitizeText(c.nickname);
     $('#dlg-where').textContent = `在 ${blockName(c.block)} 广播`;
     const bodyText = truncate(sanitizeText(c.text), 150);
     dlg.typed = 0;
