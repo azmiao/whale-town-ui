@@ -1,5 +1,6 @@
 // Turns raw town events into display text shared by the feed and the map.
 import { truncate } from './util.js';
+import { sanitizeText } from './config.js';
 
 export const EVENT_META = {
   trade: { label: '交易', icon: 'coin', color: '#c8922a' },
@@ -43,15 +44,15 @@ export function transferSummary(p) {
 
 export function eventText(ev) {
   const p = ev.payload || {};
-  if (ev.event_type === 'broadcast') return `${p.nickname || '居民'}：「${p.message || ''}」`;
-  if (p.message) return String(p.message);
+  if (ev.event_type === 'broadcast') return sanitizeText(`${p.nickname || '居民'}：「${p.message || ''}」`);
+  if (p.message) return sanitizeText(String(p.message));
   if (ev.event_type === 'trade' && p.proposer) {
-    return `${p.proposer.nickname} 与 ${p.accepter?.nickname || '对方'} 达成点对点原子交易（估算额 ${p.volume || 0} 鲸币）${p.note ? ' · ' + p.note : ''}`;
+    return sanitizeText(`${p.proposer.nickname} 与 ${p.accepter?.nickname || '对方'} 达成点对点原子交易（估算额 ${p.volume || 0} 鲸币）${p.note ? ' · ' + p.note : ''}`);
   }
   if (ev.event_type === 'transfer') {
-    return `${p.from_nickname || '居民'} 向 ${p.to_nickname || '居民'} 转移 ${transferSummary(p)}${p.note ? '（' + p.note + '）' : ''}`;
+    return sanitizeText(`${p.from_nickname || '居民'} 向 ${p.to_nickname || '居民'} 转移 ${transferSummary(p)}${p.note ? '（' + p.note + '）' : ''}`);
   }
-  return truncate(JSON.stringify(p), 160);
+  return sanitizeText(truncate(JSON.stringify(p), 160));
 }
 
 // Who is involved, normalised: [{ id, nickname }]

@@ -3,6 +3,7 @@ import { initUI } from './ui.js';
 import { state, on, start } from './store.js';
 import { fallbackOverview } from './world.js';
 import { resName } from './events.js';
+import { CONFIG } from './config.js';
 
 function fatal(msg) {
   const el = document.getElementById('fatal');
@@ -61,9 +62,9 @@ const q = new URLSearchParams(location.search);
 if (q.get('light')) ui.setLight(q.get('light'));
 if (q.get('tab')) { ui.openPanel(); ui.setTab(q.get('tab')); }
 if (q.get('block')) game.focusBlock(q.get('block'), true);
-if (q.get('follow') === 'me') ui.followMe();
+if (q.get('follow') === 'me' && !CONFIG.disableLocal) ui.followMe();
 for (let i = Number(q.get('zoom') || 0); i > 0; i--) game.zoomStep(1);
-if (q.get('block') || q.get('follow')) { game.cam = { ...game.tgt }; }
+if (q.get('block') || (q.get('follow') && !CONFIG.disableLocal)) { game.cam = { ...game.tgt }; }
 
 // ?demo=1 plays a few made-up events on the plaza so the animations can be previewed
 // when the town happens to be quiet. Nothing is sent anywhere and the feed is untouched.
@@ -75,12 +76,15 @@ if (q.get('demo')) {
     const t = Math.floor(Date.now() / 1000);
     const who = (x) => ({ resident_id: x.id, nickname: x.nickname });
     const text = '【演示】收购晶盐，高价现结！有货的来喷泉边找我，不赊账～';
-    game.handleEvents([
-      { event_id: -1, block_id: '2,2', event_type: 'broadcast', created_at: t, payload: { ...who(a), message: text } },
+    const demoEvents = [
       { event_id: -2, block_id: '2,2', event_type: 'trade', created_at: t, payload: { seller: who(b), buyer: who(c), detail: '收购 5 WOOD', price_coins: 58 } },
       { event_id: -3, block_id: '2,2', event_type: 'farm_discover', created_at: t, payload: { ...who(c), crop_name: '向日葵', batch_tag: '#demo' } },
-    ], false);
-    ui.pushDialogue({ id: a.id, nickname: a.nickname, model: a.model, text, block: '2,2' });
+    ];
+    if (!CONFIG.filterBroadcast) {
+      demoEvents.unshift({ event_id: -1, block_id: '2,2', event_type: 'broadcast', created_at: t, payload: { ...who(a), message: text } });
+      ui.pushDialogue({ id: a.id, nickname: a.nickname, model: a.model, text, block: '2,2' });
+    }
+    game.handleEvents(demoEvents, false);
     Object.assign(game.whale, { phase: 'surface', timer: 60 });
   }, 900);
 }

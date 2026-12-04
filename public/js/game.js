@@ -1,6 +1,7 @@
 // The living map: camera, input, actors, event animations and rendering.
 import { state, refreshOverviewSoon } from './store.js';
 import { clamp, hashStr, truncate } from './util.js';
+import { CONFIG, sanitizeText } from './config.js';
 import { generateWorld, bakeTerrain, worldSignature, roadTier, tollTier, blockIdAtPixel, nearestWalkable, TILE, BW, BH, WORLD_W, WORLD_H } from './world.js';
 import { Actor, Effects } from './actors.js';
 import { sprite, makeCanvas, iconCanvas, whaleSprite, cropSprite, bedSprite, CROP_CODES } from './sprites.js';
@@ -69,7 +70,7 @@ export class Game {
     this.hoverActor = null;
     this.follow = null;
     this.lightMode = 'auto';
-    this.fogEnabled = true;
+    this.fogEnabled = CONFIG.defaultFog !== false;
     this.mist = makeMistSprites();
     this.recent = new Map(); // resident id -> last event time (priority for the visible cap)
     this.plots = new Map(); // farm plots learned from events + per-block counts
@@ -678,7 +679,7 @@ export class Game {
       const a = this.actors.get(r.id);
       if (!a) continue;
       this.fx.sparkle(a.x, a.y - 10, 22);
-      this.fx.float(a.x, a.y - 26, `${truncate(r.nickname, 10)} 入镇啦`, { color: '#ffe88c' });
+      this.fx.float(a.x, a.y - 26, `${truncate(sanitizeText(r.nickname), 10)} 入镇啦`, { color: '#ffe88c' });
       a.setEmote('heart', 4000);
     }
   }
@@ -732,8 +733,9 @@ export class Game {
     const merchPos = this.merchants.get(ev.block_id);
     switch (ev.event_type) {
       case 'broadcast': {
+        if (CONFIG.filterBroadcast) break;
         const a = people[0];
-        if (a) { this.say(a, p.message); a.setEmote('bang', 1500); }
+        if (a) { this.say(a, sanitizeText(p.message)); a.setEmote('bang', 1500); }
         break;
       }
       case 'trade': {
@@ -1147,11 +1149,13 @@ export class Game {
 
   /* ------------------------------------------------------------ overlay */
 
-  plate(ctx, x, y, text, { bg = '#f6e7c1', fg = '#4a2e19', border = '#3b2a1e', size = 12, alpha = 1, icon = null, sub = null, subColor = '#8a6a3f' } = {}) {
+  plate(ctx, x, y, rawText, { bg = '#f6e7c1', fg = '#4a2e19', border = '#3b2a1e', size = 12, alpha = 1, icon = null, sub = null, subColor = '#8a6a3f' } = {}) {
+    const text = sanitizeText(rawText);
+    const subText = sub != null ? sanitizeText(sub) : null;
     ctx.font = `700 ${size}px ${FONT}`;
     const tw = ctx.measureText(text).width;
     let sw = 0;
-    if (sub) { ctx.font = `600 ${size - 1}px ${FONT}`; sw = ctx.measureText(sub).width + 6; }
+    if (subText) { ctx.font = `600 ${size - 1}px ${FONT}`; sw = ctx.measureText(subText).width + 6; }
     const iw = icon ? size + 4 : 0;
     const w = Math.ceil(tw + sw + iw + 14), h = size + 9;
     const l = Math.round(x - w / 2), t = Math.round(y - h / 2);
@@ -1164,7 +1168,7 @@ export class Game {
     if (icon) { ctx.imageSmoothingEnabled = false; ctx.drawImage(icon, tx - 1, t + (h - size) / 2, size, size); tx += iw; }
     ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     ctx.font = `700 ${size}px ${FONT}`; ctx.fillStyle = fg; ctx.fillText(text, tx, t + h / 2 + 0.5);
-    if (sub) { ctx.font = `600 ${size - 1}px ${FONT}`; ctx.fillStyle = subColor; ctx.fillText(sub, tx + tw + 6, t + h / 2 + 0.5); }
+    if (subText) { ctx.font = `600 ${size - 1}px ${FONT}`; ctx.fillStyle = subColor; ctx.fillText(subText, tx + tw + 6, t + h / 2 + 0.5); }
     ctx.globalAlpha = 1;
     return { w, h };
   }
@@ -1208,7 +1212,7 @@ export class Game {
         const bg = tier < 0 ? '#7a756c' : TOLL_COL[tier];
         this.plate(ctx, sx, sy, text, { bg, fg: '#ffffff', size, border: roadName ? '#f4c53c' : '#2a1d14' });
         if (roadName && zoom >= 1.15) {
-          this.plate(ctx, sx, sy + size + 9, truncate(roadName, 10), { size: Math.max(9, size - 2), bg: '#fff3cf', fg: '#5a3113', border: '#8a5a3a' });
+          this.plate(ctx, sx, sy + size + 9, truncate(sanitizeText(roadName), 10), { size: Math.max(9, size - 2), bg: '#fff3cf', fg: '#5a3113', border: '#8a5a3a' });
         }
       }
     }
@@ -1253,13 +1257,14 @@ export class Game {
       const [sx, sy] = this.worldToScreen(f.x, f.y);
       const a = clamp(f.life / 0.5, 0, 1) * clamp((f.max - f.life) / 0.15, 0, 1);
       const size = f.big ? 15 : 13;
+      const fText = sanitizeText(f.text);
       ctx.globalAlpha = a;
       ctx.font = `800 ${size}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const tw = ctx.measureText(f.text).width;
+      const tw = ctx.measureText(fText).width;
       let tx = sx;
       if (f.icon) { ctx.imageSmoothingEnabled = false; ctx.drawImage(iconCanvas(f.icon), sx - tw / 2 - size - 2, sy - size / 2 - 1, size + 2, size + 2); tx += (size + 2) / 2; }
       ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(42,24,10,0.92)'; ctx.lineJoin = 'round';
-      ctx.strokeText(f.text, tx, sy); ctx.fillStyle = f.color; ctx.fillText(f.text, tx, sy);
+      ctx.strokeText(fText, tx, sy); ctx.fillStyle = f.color; ctx.fillText(fText, tx, sy);
       ctx.globalAlpha = 1;
     }
 
@@ -1273,7 +1278,7 @@ export class Game {
       const [sx, sy] = this.worldToScreen(a.x, a.y);
       if (sx < -60 || sy < -40 || sx > this.cssW + 60 || sy > this.cssH + 60) continue;
       const hi = a.isMe || a.id === this.selectedActor;
-      this.plate(ctx, sx, sy + 9 + zoom * 1.5, truncate(a.nickname, 12), {
+      this.plate(ctx, sx, sy + 9 + zoom * 1.5, truncate(sanitizeText(a.nickname), 12), {
         size: hi ? 12 : 11, bg: a.isMe ? '#ffd95a' : hi ? '#fff3c0' : 'rgba(42,26,14,0.82)', fg: hi ? '#3b2a1e' : '#fff6e2', border: hi ? '#3b2a1e' : 'rgba(20,12,6,0.9)',
       });
       if (a.isMe || a.id === this.selectedActor) {
@@ -1289,8 +1294,9 @@ export class Game {
       const [sx, sy] = this.worldToScreen(a.x, a.y);
       if (sx < -150 || sy < -20 || sx > this.cssW + 150 || sy > this.cssH + 150) continue;
       const alpha = clamp(b.life / 0.4, 0, 1) * clamp((b.max - b.life) / 0.2, 0, 1);
+      const safeLines = b.lines.map((line) => sanitizeText(line));
       ctx.font = `600 12px ${FONT}`;
-      const w = Math.ceil(Math.max(...b.lines.map((l) => ctx.measureText(l).width))) + 18, h = b.lines.length * 16 + 12;
+      const w = Math.ceil(Math.max(...safeLines.map((l) => ctx.measureText(l).width))) + 18, h = safeLines.length * 16 + 12;
       const l = clamp(Math.round(sx - w / 2), 6, this.cssW - this.insetRight - w - 6), t = Math.round(sy - 26 * zoom - h - 14);
       ctx.globalAlpha = alpha;
       ctx.fillStyle = 'rgba(30,18,8,0.3)'; ctx.fillRect(l + 2, t + 4, w, h);
@@ -1300,7 +1306,7 @@ export class Game {
       ctx.fillStyle = '#3b2a1e'; ctx.fillRect(tailX - 5, t + h + 2, 10, 2); ctx.fillRect(tailX - 3, t + h + 4, 6, 2); ctx.fillRect(tailX - 1, t + h + 6, 2, 2);
       ctx.fillStyle = '#fffaf0'; ctx.fillRect(tailX - 3, t + h, 6, 2); ctx.fillRect(tailX - 1, t + h + 2, 2, 2);
       ctx.fillStyle = '#4a2e19'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      b.lines.forEach((line, i) => ctx.fillText(line, l + 9, t + 14 + i * 16));
+      safeLines.forEach((line, i) => ctx.fillText(line, l + 9, t + 14 + i * 16));
       ctx.globalAlpha = 1;
     }
   }

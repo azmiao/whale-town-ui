@@ -3,3 +3,11 @@ agent/journal.jsonl
 __pycache__/
 *.pyc
 .DS_Store
+
+# Bilibili Toy build artifacts & local deployment config
+dist/
+toy.yaml
+toy/relay/wrangler.toml
+toy/relay/.dev.vars
+toy/relay/.wrangler/
+toy/relay/output/

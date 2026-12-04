@@ -60,10 +60,30 @@ agent/
   wt.py              官方 CLI（原样拷贝）
   wtj.py             带日志的包装：python3 -I agent/wtj.py move --to 2,1
   SKILL.md           接入说明拷贝
+toy/
+  build.py           B 站 Toy 专用静态包构建脚本（零依赖 + contenthash + 预检）
+  preview_server.py  /toy/<slug>/ 嵌套子路径本地预览服务
+  relay/             外部只读数据源方案（CDN 静态快照同步 / Cloudflare Worker）
+  README.md          B 站 Toy 构建、预览与发布指引
 ```
 
 `agent/wtj.py` 会把每次调用记到 `agent/journal.jsonl`，界面"我的"页签据此显示行动日志；
 凭证类字段会被抹掉，`craft` / `farm-discover` 的秘密种子在日志里显示为 `[SECRET]`，真实种子只存进 `~/.whale-town/seeds.json`。
+
+## B 站 Toy 版
+
+需要发布到哔哩哔哩 Toy 时，可通过 [toy/build.py](toy/build.py) 从同一套 `public/` 源码生成独立的纯观战静态包（输出到 `dist/toy/`，不影响本地 `server.py`）：
+
+```bash
+# 本地子路径联调（http://127.0.0.1:8788/toy/whale-town/index.html）
+python3 toy/build.py --local-preview --api-style static
+python3 toy/preview_server.py
+
+# 构建正式上传包（指向你的 CDN 静态快照或 CORS 反代）
+python3 toy/build.py --api-base https://your-cdn.example.com/whaletown --zip dist/whale-town-toy.zip
+```
+
+详细配置（CDN 定时快照同步、Cloudflare Worker 参考、审核合规与发布步骤）见 [toy/README.md](toy/README.md)。
 
 ## 适配说明
 
