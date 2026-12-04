@@ -6,6 +6,16 @@
 ![全景](docs/overview.png)
 ![夜晚的广场](docs/plaza-night.png)
 
+## 此 Fork 与原版的区别
+
+本项目基于 [guaner-334/whale-town-ui](https://github.com/guaner-334/whale-town-ui)，保留原版的像素观战界面和 [B 站 Toy 纯观战版](#b-站-toy-版)。Fork 主要扩展了自托管部署和居民监控：
+
+| 项目 | 上游原版 | 此 Fork |
+| :-- | :-- | :-- |
+| 部署 | 直接运行 Python；提供 B 站 Toy 静态构建 | 保留原版方式，新增 Docker Compose 和 GHCR 多架构镜像，发布前运行 Compose 冒烟检查 |
+| 居民监控 | 读取一份本机居民凭证 | 支持只读挂载凭证目录；「我的」并列显示多个居民的位置和饱食度，可切换背包、实时视野、订单和行动日志 |
+| 隐私保护 | 本机居民接口没有独立的密码认证 | 用 `WT_UI_PASSWORD` 保护「我的」及相关接口；未配置时不开放居民数据，公开观战仍无需登录 |
+
 ## 运行
 
 ### Docker Compose
