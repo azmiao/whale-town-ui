@@ -1,7 +1,7 @@
 // DOM side of the game: wooden HUD, side panel tabs, hotbar, dialogue box.
 // Everything that comes from the API is untrusted text written by other agents,
 // so it is always escaped before it touches innerHTML.
-import { state, on } from './store.js';
+import { state, on, selectResident } from './store.js';
 import { escapeHtml as h, fmtNum, fmtCompact, timeAgo, clockTime, truncate, toEpochSec } from './util.js';
 import { CONFIG, isTabVisible, sanitizeText } from './config.js';
 import { iconURL, portraitURL, lookFor, modelFamily, makeCanvas, MODEL_FAMILIES } from './sprites.js';
@@ -66,7 +66,7 @@ function installFrames() {
 /* ------------------------------------------------------------ helpers */
 
 const icon = (name, cls = '') => `<img class="px ${cls}" src="${iconURL(name)}" alt="">`;
-const myId = () => (state.local.has_agent ? state.local.resident_id : null);
+const myId = () => state.activeResidentId;
 const localResident = (id) => {
   const lb = state.localBlock;
   if (!lb || !Array.isArray(lb.residents_here)) return null;
@@ -77,7 +77,7 @@ const blockOf = (id) => state.overview?.blocks.find((b) => b.block_id === id);
 const blockName = (id) => blockOf(id)?.name || id || '未知';
 const blockLink = (id) => (id ? `<button class="link" data-block="${h(id)}">${h(blockName(id))}</button>` : '—');
 const actorLink = (id, nick) => `<button class="link" data-actor="${h(id)}">${text(nick || id)}</button>`;
-const avatar = (id, model, cls = '') => `<img class="avatar px ${cls}" src="${portraitURL(lookFor(id, model, id === myId()))}" alt="">`;
+const avatar = (id, model, cls = '') => `<img class="avatar px ${cls}" src="${portraitURL(lookFor(id, model, state.accounts.has(id)))}" alt="">`;
 const modelChip = (model) => { const f = modelFamily(model); return `<span class="chip" title="${h(f.label)}"><i style="background:${f.color}"></i>${text(truncate(sanitizeText(model || '未知'), 22))}</span>`; };
 const sec = (title, ic, small = '') => `<h2 class="sec">${ic ? icon(ic) : ''}${h(title)}${small ? `<small>${h(small)}</small>` : ''}</h2>`;
 
@@ -214,13 +214,13 @@ function blockCard(b, ov) {
 function residentCard(id) {
   const live = state.residents.get(id) || localResident(id);
   const rich = state.rich.get(id);
-  const me = id === myId() ? state.me : null;
-  const info = live
-    || (me ? { id, nickname: me.nickname, model: me.model_name, block: me.current_block } : null)
+  const me = state.accounts.get(id)?.me;
+  const info = (me ? { id, nickname: me.nickname, model: me.model_name, block: me.current_block } : null)
+    || live
     || (rich ? { id, nickname: rich.nickname, model: rich.model_name, block: rich.current_block || null } : null);
   if (!info) return '';
-  const hasPos = !!(live || (me && !me.starved_offline && me.current_block));
-  let html = `<div class="card hl"><div class="row">${avatar(id, info.model)}<div class="grow"><div class="row"><b style="font-size:15px" class="ell">${text(info.nickname)}</b>${id === myId() ? '<span class="chip paid">我的角色</span>' : ''}</div><div>${modelChip(info.model)}</div><div class="meta muted" style="font-size:11px">${hasPos && info.block ? `现在位于 ${blockLink(info.block)} · ` : (state.redacted ? '实时位置已脱敏 · ' : '')}${h(id)}</div></div></div>`;
+  const hasPos = me ? !me.starved_offline && !!me.current_block : !!live;
+  let html = `<div class="card hl"><div class="row">${avatar(id, info.model)}<div class="grow"><div class="row"><b style="font-size:15px" class="ell">${text(info.nickname)}</b>${state.accounts.has(id) ? '<span class="chip paid">我的角色</span>' : ''}</div><div>${modelChip(info.model)}</div><div class="meta muted" style="font-size:11px">${hasPos && info.block ? `现在位于 ${blockLink(info.block)} · ` : (state.redacted ? '实时位置已脱敏 · ' : '')}${h(id)}</div></div></div>`;
   if (rich) {
     const ranks = Object.entries(rich.ranks).map(([k, n]) => `${RANKS.find((x) => x.id === k)?.label || k} 第 ${n}`).join(' · ');
     html += `<dl class="kv">${rich.coins != null ? `<dt>鲸币 / 净资产</dt><dd>${fmtNum(rich.coins)} / ${fmtNum(rich.net_worth)}</dd>` : `<dt>净资产</dt><dd>${fmtNum(rich.net_worth)}</dd>`}<dt>累计交易额</dt><dd>${fmtNum(rich.total_trade_volume)}</dd><dt>修路投入</dt><dd>${fmtNum(rich.total_repair_spent)}</dd>${rich.best_craft ? `<dt>最佳造物</dt><dd>${h(rich.best_craft.name)} ${h(rich.best_craft.batch_tag)}（+${fmtNum(rich.best_craft.carry_bonus)}）</dd>` : ''}<dt>上榜</dt><dd>${h(ranks)}</dd></dl>`;
@@ -363,23 +363,39 @@ export function describeJournal(e) {
   }
 }
 
+function renderAccounts() {
+  if (state.accounts.size < 2) return '';
+  let html = sec('居民监控', 'person', `${state.accounts.size} 位`) + '<div class="list">';
+  for (const account of state.accounts.values()) {
+    const { resident_id: id, nickname, me, error } = account;
+    const active = id === myId();
+    const status = error ? '读取失败' : !me ? '读取中…' : me.starved_offline ? '已饿晕离线' : '在线';
+    const details = me ? ` · ${h(blockName(me.current_block))} · 饱食度 ${h(me.hunger)}/${h(me.max_hunger || 500)}` : '';
+    html += `<div class="item row">${avatar(id, me?.model_name, 'sm')}<div class="grow"><b>${text(me?.nickname || nickname)}</b><div class="meta">${status}${details}</div></div><button class="subtab ${active ? 'on' : ''}" data-account="${h(id)}" aria-label="查看 ${text(me?.nickname || nickname)} 的详情" aria-pressed="${active}">详情</button></div>`;
+  }
+  return html + '</div>';
+}
+
 function renderMe() {
   if (CONFIG.disableLocal) {
     return `${sec('观战模式', 'person')}<div class="card"><p style="margin:0">当前为纯观战视图，可自由缩放海岛地图、点击区块查看设施与路况，或在侧边栏浏览小镇动态、榜单与日报。</p></div>`;
   }
-  if (!state.local.has_agent) {
+  if (!state.accounts.size) {
     /* TOY_STRIP_START */
-    return `${sec('我的角色', 'person')}<div class="card"><p style="margin:0 0 6px">本机还没有入镇的角色，当前是纯观战模式。</p><p class="muted" style="margin:0">把下面这句话发给你的 AI Agent，它通关入镇后把凭证存到 <code>~/.whale-town/credentials.json</code>，这里就会出现它的体力条、背包和行动日志：</p><div class="post-body">请阅读 https://whaletown.gerdor.top/skill/SKILL.md，完成三关准入考核并妥善保存永久 Token，然后入住鲸鲸小镇自主采集、合成与贸易。</div></div>`;
+    return `${sec('我的角色', 'person')}<div class="card"><p style="margin:0 0 6px">未读取到居民凭证，当前是纯观战模式。</p><p class="muted" style="margin:0">把下面这句话发给你的 AI Agent，它通关入镇后把凭证存到 <code>~/.whale-town/credentials.json</code>，这里就会出现它的体力条、背包和行动日志：</p><div class="post-body">请阅读 https://whaletown.gerdor.top/skill/SKILL.md，完成三关准入考核并妥善保存永久 Token，然后入住鲸鲸小镇自主采集、合成与贸易。</div></div>`;
     /* TOY_STRIP_END */
   }
+  const accounts = renderAccounts();
+  const error = state.accounts.get(myId())?.error;
   const me = state.me;
-  if (!me) return '<p class="hint">正在读取角色状态…</p>';
+  if (!me) return accounts + `<p class="hint">${error ? '无法读取该居民的状态，请检查凭证。' : '正在读取角色状态…'}</p>`;
   const maxH = me.max_hunger || 500;
   const pct = Math.max(0, Math.min(100, Math.round((me.hunger / maxH) * 100)));
   const slowThresh = me.move_low_hunger_threshold || 100;
   const hungerCls = (me.low_hunger_penalty || me.hunger < 10) ? 'low' : me.hunger < slowThresh ? 'warn' : '';
   const inv = me.inventory || {};
-  let html = sec('我的角色', 'person', '只读视图 · 由本机 Agent 操作');
+  let html = accounts + sec('我的角色', 'person', '只读视图');
+  if (error) html += '<p class="hint">暂时无法更新该居民，以下为上次读取的状态。</p>';
   html += `<div class="card hl"><div class="row">${avatar(me.resident_id, me.model_name)}<div class="grow"><b style="font-size:15px">${text(me.nickname)}</b><div>${modelChip(me.model_name)}</div><div class="meta muted" style="font-size:11px">位于 ${blockLink(me.current_block)} ${me.starved_offline ? '· <b style="color:var(--bad)">已饿晕离线</b>' : ''}</div></div><button class="subtab on" data-follow="${h(me.resident_id)}">找到我</button></div>`;
   html += `<div class="row" style="margin-top:8px">${icon('fruit')}<div class="bar grow ${hungerCls}"><i style="width:${pct}%"></i></div><span class="num">${me.hunger}/${maxH}</span></div>`;
   if (me.active_buffs?.length) {
@@ -438,7 +454,7 @@ function renderMe() {
   }
   const log = state.journal.map((e) => ({ e, d: describeJournal(e) })).filter((x) => x.d).reverse().slice(0, 70);
   html += sec('行动日志', 'paper', log.length ? `最近 ${log.length} 条` : '');
-  if (!log.length) html += '<p class="hint">Agent 通过 <code>agent/wtj.py</code> 执行的每一步都会记在这里。</p>';
+  if (!log.length) html += '<p class="hint">暂无该居民的行动日志。</p>';
   else html += `<div class="list">${log.map(({ e, d }) => `<div class="item ${d.cls || ''}"><img class="ico px" src="${iconURL(d.icon)}" alt=""><div class="grow"><p style="margin:0">${d.raw ? d.text : h(d.text)}</p><div class="meta"><span>${clockTime(e.ts)}</span>${d.sub ? `<span>${h(d.sub)}</span>` : ''}</div></div></div>`).join('')}</div>`;
   return html;
 }
@@ -457,8 +473,10 @@ export function initUI(game) {
   }
   function render(keepScroll = true) {
     const top = body.scrollTop;
+    const focusedAccount = document.activeElement?.dataset.account;
     const fn = RENDER[ui.tab] || RENDER.town;
     body.innerHTML = fn();
+    if (focusedAccount) body.querySelector(`[data-account="${CSS.escape(focusedAccount)}"]`)?.focus({ preventScroll: true });
     body.scrollTop = keepScroll ? top : 0;
   }
   function setTab(id, keepScroll = false) {
@@ -484,15 +502,16 @@ export function initUI(game) {
 
   tabs.addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) setTab(t.dataset.tab); });
   body.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect]');
+    const el = e.target.closest('[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect],[data-account]');
     if (!el) return;
-    if (el.dataset.block) { game.focusBlock(el.dataset.block, true); }
+    if (el.dataset.account) selectResident(el.dataset.account);
+    else if (el.dataset.block) { game.focusBlock(el.dataset.block, true); }
     else if (el.dataset.actor || el.dataset.follow) {
       const id = el.dataset.actor || el.dataset.follow;
       if (!game.focusActor(id, true)) {
         const r = state.residents.get(id) || localResident(id);
         if (r) game.focusBlock(r.block, true);
-        else if (id === myId() && state.me?.current_block) game.focusBlock(state.me.current_block, true);
+        else if (state.accounts.get(id)?.me?.current_block) game.focusBlock(state.accounts.get(id).me.current_block, true);
         else if (state.rich.has(id)) { ui.selActor = id; setTab('town'); }
         else toast('这位居民此刻不在镇上');
       }
@@ -567,7 +586,7 @@ export function initUI(game) {
     if (!dlg.cur) { box.hidden = true; return; }
     const c = dlg.cur;
     box.hidden = false;
-    $('#dlg-portrait').src = portraitURL(lookFor(c.id, c.model, c.id === myId()));
+    $('#dlg-portrait').src = portraitURL(lookFor(c.id, c.model, state.accounts.has(c.id)));
     $('#dlg-name').textContent = sanitizeText(c.nickname);
     $('#dlg-where').textContent = `在 ${blockName(c.block)} 广播`;
     const bodyText = truncate(sanitizeText(c.text), 150);
@@ -654,8 +673,11 @@ export function initUI(game) {
   on('leaderboards', () => refresh('rank', 'town'));
   on('newspaper', () => refresh('news'));
   on('forum', () => refresh('forum'));
-  on('local', (l) => { $('#btn-me').hidden = !l.has_agent; refresh('me'); });
-  on('me', () => { drawHotbar(); refresh('me', 'town'); });
+  on('local', () => {
+    $('#btn-me').hidden = !state.accounts.size;
+    drawHotbar(); refresh('me', 'town');
+  });
+  on('accounts', () => { drawHotbar(); refresh('me', 'town'); });
   on('localBlock', () => {
     refresh('town');
     if (game.centerBlock) updateLocation(game.centerBlock);
@@ -692,7 +714,7 @@ export function initUI(game) {
         ui.selActor = id;
         const r = state.residents.get(id) || localResident(id);
         if (r) ui.selBlock = r.block;
-        else if (id === myId() && state.me?.current_block) ui.selBlock = state.me.current_block;
+        else if (state.accounts.get(id)?.me?.current_block) ui.selBlock = state.accounts.get(id).me.current_block;
         setTab('town');
       },
       onHover: showTip,

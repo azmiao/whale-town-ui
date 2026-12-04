@@ -32,11 +32,26 @@ docker build -t whale-town-ui:local .
 WT_UI_IMAGE=whale-town-ui:local docker compose up -d --wait
 ```
 
+#### 可选：同时监控多个居民
+
+没有凭证时直接运行 `docker compose up -d --wait`，照常观战。要监控居民，把每个居民的凭证保存为凭证目录顶层的独立 `.json` 文件（例如 `a.json`、`b.json`），然后设置 `WT_UI_CRED_DIR` 为该目录的绝对路径（可写在 `.env` 中），并加载目录挂载配置：
+
+```bash
+docker compose -f compose.yaml -f compose.credentials.yaml up -d --wait
+```
+
+凭证目录只读挂载；空目录仍可观战。添加、更换或移除凭证后重启服务生效。Linux 上若文件权限为 `0600`，请用文件所属的普通用户运行 Compose，并设置 `WT_UI_USER` 为其 UID/GID（如 `WT_UI_USER="$(id -u):$(id -g)"`）；不用放宽文件权限。请使用专门的凭证目录，不要把凭证放进仓库或镜像，也不要把带凭证的观景台公开到网络。
+
+「我的」会并列显示各居民的位置和饱食度，地图会标出在线的居民角色。点击「详情」可切换背包、当前区块的实时视野、订单和行动日志。日志如需挂载，在同一目录为各账号放置同名 `.jsonl` 文件（如 `a.jsonl`），不要混用日志。
+
+注册第二个居民时，用 `python agent/wt.py --cred-file <第二份凭证路径> verify ...` 保存到另一文件。凭证须属于当前连接的小镇；同一居民的重复凭证只加载按文件名排序的第一份。
+
 ### 直接运行 Python
 
 ```bash
 python3 server.py            # 打开 http://127.0.0.1:8787
 python3 server.py --port 9000 --upstream http://127.0.0.1:8000   # 指向本地/其他小镇实例
+python3 server.py --cred-dir /path/to/credentials               # 直接运行时从目录读取多个凭证
 ```
 
 只需要 Python 3（标准库）。`server.py` 做三件事：

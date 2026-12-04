@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -72,20 +73,54 @@ def redact(obj):
     return obj
 
 
+@dataclass(frozen=True)
+class Account:
+    resident_id: str
+    nickname: str
+    token: str
+    journal: Path
+
+
 class Config:
     upstream = "https://whaletown.gerdor.top"
     cred_file = Path(os.environ.get("WT_CRED_FILE", str(Path.home() / ".whale-town" / "credentials.json")))
+    cred_dir = os.environ.get("WT_CRED_DIR") or None
+    accounts: dict[str, Account] = {}
 
     @classmethod
-    def credentials(cls) -> dict:
-        try:
-            return json.loads(cls.cred_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+    def load_accounts(cls):
+        directory = Path(cls.cred_dir) if cls.cred_dir else None
+        if directory is None:
+            files = [cls.cred_file]
+        else:
+            try:
+                files = sorted(directory.iterdir())
+            except OSError:
+                files = []
+        accounts = {}
+        for path in files:
+            if directory is not None and (path.suffix != ".json" or path.is_symlink() or not path.is_file()):
+                continue
+            try:
+                creds = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(creds, dict):
+                continue
+            resident_id, token = creds.get("resident_id"), creds.get("permanent_token")
+            if not isinstance(resident_id, str) or not resident_id or not isinstance(token, str) or not token:
+                continue
+            base = creds.get("base_url")
+            if base and (not isinstance(base, str) or base.rstrip("/") != cls.upstream):
+                continue
+            nickname = creds.get("nickname")
+            journal = path.with_suffix(".jsonl") if directory is not None else JOURNAL
+            accounts.setdefault(resident_id, Account(resident_id, nickname if isinstance(nickname, str) else resident_id, token, journal))
+        cls.accounts = accounts
 
 
-def upstream_get(path, query, ttl, token=None):
-    key = f"{'auth' if token else 'pub'}:{path}?{query}"
+def upstream_get(path, query, ttl, account=None):
+    key = (account.resident_id if account else None, path, query)
     now = time.time()
     with _cache_lock:
         hit = _cache.get(key)
@@ -93,8 +128,8 @@ def upstream_get(path, query, ttl, token=None):
             return hit[1], hit[2]
     url = Config.upstream + path + (f"?{query}" if query else "")
     headers = {"Accept": "application/json", "User-Agent": "whale-town-pixel-ui/1.0"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    if account:
+        headers["Authorization"] = f"Bearer {account.token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -107,7 +142,7 @@ def upstream_get(path, query, ttl, token=None):
         if stale:  # serve the last good copy rather than blanking the town
             return stale[1], stale[2]
         return 502, json.dumps({"error": "UPSTREAM_UNREACHABLE", "detail": str(exc)}).encode()
-    if token:
+    if account:
         try:
             body = json.dumps(redact(json.loads(body)), ensure_ascii=False).encode("utf-8")
         except ValueError:
@@ -121,11 +156,13 @@ def upstream_get(path, query, ttl, token=None):
     return status, body
 
 
-def read_journal(after, limit=200):
+def read_journal(path, after, limit=200):
     entries = []
     total = 0
     try:
-        with JOURNAL.open(encoding="utf-8") as fh:
+        if path.is_symlink():
+            return {"total": 0, "entries": []}
+        with path.open(encoding="utf-8") as fh:
             for total, line in enumerate(fh, start=1):
                 if total <= after:
                     continue
@@ -172,28 +209,31 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(status, body, "application/json; charset=utf-8")
 
         if path == "/local/status":
-            creds = Config.credentials()
+            accounts = [{"resident_id": a.resident_id, "nickname": a.nickname} for a in Config.accounts.values()]
             return self._json(200, {
-                "has_agent": bool(creds.get("permanent_token")),
-                "resident_id": creds.get("resident_id"),
-                "nickname": creds.get("nickname"),
+                "has_agent": bool(accounts),
+                **(accounts[0] if accounts else {"resident_id": None, "nickname": None}),
+                "accounts": accounts,
                 "upstream": Config.upstream,
             })
 
-        if path in LOCAL_AUTHED:
-            token = Config.credentials().get("permanent_token")
-            if not token:
+        if path in LOCAL_AUTHED or path == "/local/journal":
+            params = urllib.parse.parse_qs(query, keep_blank_values=True)
+            ids = params.get("resident_id")
+            account = Config.accounts.get(ids[0]) if ids else next(iter(Config.accounts.values()), None)
+            if not account:
+                if path == "/local/journal" and ids is None:
+                    return self._json(200, {"total": 0, "entries": []})
                 return self._json(404, {"error": "NO_LOCAL_AGENT"})
+            if path == "/local/journal":
+                try:
+                    after = max(0, int(params.get("after", ["0"])[0]))
+                except ValueError:
+                    after = 0
+                return self._json(200, read_journal(account.journal, after))
             up_path, ttl = LOCAL_AUTHED[path]
-            status, body = upstream_get(up_path, "", ttl, token=token)
+            status, body = upstream_get(up_path, "", ttl, account)
             return self._send(status, body, "application/json; charset=utf-8")
-
-        if path == "/local/journal":
-            try:
-                after = max(0, int(urllib.parse.parse_qs(query).get("after", ["0"])[0]))
-            except ValueError:
-                after = 0
-            return self._json(200, read_journal(after))
 
         return self._static(path)
 
@@ -219,17 +259,19 @@ def main():
     ap.add_argument("--host", default="127.0.0.1", help="默认仅本机可访问")
     ap.add_argument("--upstream", default=os.environ.get("WT_BASE_URL", Config.upstream))
     ap.add_argument("--cred-file", default=str(Config.cred_file))
+    ap.add_argument("--cred-dir", default=Config.cred_dir, help="读取目录中的居民凭证（优先于 --cred-file）")
     args = ap.parse_args()
     Config.upstream = args.upstream.rstrip("/")
     Config.cred_file = Path(args.cred_file)
+    Config.cred_dir = args.cred_dir
+    Config.load_accounts()
     mimetypes.add_type("application/javascript", ".js")
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
-    who = Config.credentials().get("nickname")
     print(f"鲸鲸小镇像素观景台  http://{args.host}:{args.port}")
     print(f"   upstream: {Config.upstream}")
-    print(f"   本地角色: {who or '未检测到凭证（仅观战模式）'}")
+    print(f"   本地角色: {len(Config.accounts)} 位" if Config.accounts else "   本地角色: 未检测到凭证（仅观战模式）")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
