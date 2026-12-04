@@ -87,6 +87,10 @@ h2.sec small { font-weight: 600; color: var(--muted); font-size: 11px; }
 .card.hl { box-shadow: 0 0 0 2px var(--ink), inset 0 0 0 2px var(--gold); }
 .muted { color: var(--muted); }
 .hint { color: var(--muted); font-size: 12px; padding: 6px 2px; }
+.local-login { display: grid; gap: 8px; justify-items: start; }
+.local-login input[type="password"] { width: 100%; padding: 6px 8px; font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--ink); }
+.local-login .hint { margin: 0; padding: 0; color: var(--bad); }
+.local-login .hint:empty { position: absolute; }
 .row { display: flex; align-items: center; gap: 8px; }
 .grow { flex: 1; min-width: 0; }
 .ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

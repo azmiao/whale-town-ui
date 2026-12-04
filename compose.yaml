@@ -9,6 +9,7 @@ services:
       - "8787:8787"
     environment:
       WT_CRED_DIR: /run/whale-town/credentials
+      WT_UI_PASSWORD: "${WT_UI_PASSWORD:-}"
     user: "${WT_UI_USER:-65534:65534}"
     volumes:
       - type: bind

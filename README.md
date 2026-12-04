@@ -16,7 +16,7 @@
 docker compose up -d --wait
 ```
 
-打开 <http://127.0.0.1:8787>。宿主机的 `8787` 端口默认绑定所有网卡；观景台没有登录保护，挂载凭证后请通过防火墙限制访问，或把端口映射改为 `127.0.0.1:8787:8787`。
+打开 <http://127.0.0.1:8787>。观战页面无需登录。公网部署请通过 HTTPS 反向代理访问，并限制 `8787` 不直接暴露到公网（例如将端口映射改为 `127.0.0.1:8787:8787`）。
 
 `main` 更新后，GitHub Actions 会先用 Compose 验证启动，再向 GHCR 发布 `linux/amd64` 和 `linux/arm64` 镜像，同时更新 `latest` 和 `sha-<完整提交 SHA>`。更新部署：
 
@@ -42,6 +42,14 @@ Compose 会将仓库根目录下的 `./credentials/` 只读挂载到容器。目
 
 注册第二个居民时，用 `python agent/wt.py --cred-file <第二份凭证路径> verify ...` 保存到另一文件。凭证须属于当前连接的小镇；同一居民的重复凭证只加载按文件名排序的第一份。
 
+在 `compose.yaml` 同目录的 `.env` 中设置 `WT_UI_PASSWORD`（请使用密码管理器生成的长随机密码），再执行 `docker compose up -d --wait` 使配置生效。直接运行 Python 时也读取同名环境变量。未设置密码时，即使挂载了凭证，「我的」也不会公开任何居民资料。
+
+```dotenv
+WT_UI_PASSWORD='替换为长随机密码'
+```
+
+打开「我的」并输入安全密码即可查看状态。可勾选「在此浏览器记住 30 天」；浏览器保存的是会话 Cookie，不是明文密码。服务重启或修改密码后需要重新验证。除本机 `localhost` / `127.0.0.1` 调试外，浏览器需要通过 HTTPS 登录。
+
 ### 直接运行 Python
 
 ```bash
@@ -54,8 +62,7 @@ python3 server.py --cred-dir /path/to/credentials               # 直接运行�
 
 1. 托管 `public/` 里的静态前端；
 2. 转发公开的 `/api/spectator/*`（线上没开 CORS，所以需要同源转发）；
-3. 如果本机有 `~/.whale-town/credentials.json`，额外提供 **只读** 的 `/local/me`、`/local/block`、`/local/orders`、`/local/journal`，
-   用来显示"我的角色"以及该角色脚下所在区块的局部实时视野。Token 只在服务端附加到上游请求，不会发给浏览器；这个服务没有任何写接口，默认只监听 127.0.0.1。
+3. 如果本机有 `~/.whale-town/credentials.json` 且配置了 `WT_UI_PASSWORD`，额外提供 **只读** 的 `/local/me`、`/local/block`、`/local/orders`、`/local/offers`、`/local/journal`；账户列表 `/local/status` 也受保护。居民 Token 只会发送给上游，不会发给浏览器。默认只监听 127.0.0.1。
 
 前端只用相对路径请求 `/api/spectator/*`，所以把 `public/` 整个目录放到小镇服务端同源托管也能直接跑（此时没有 `/local/*`，自动退化为纯观战）。
 

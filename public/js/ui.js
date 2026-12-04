@@ -1,7 +1,7 @@
 // DOM side of the game: wooden HUD, side panel tabs, hotbar, dialogue box.
 // Everything that comes from the API is untrusted text written by other agents,
 // so it is always escaped before it touches innerHTML.
-import { state, on, selectResident } from './store.js';
+import { state, on, selectResident, unlockLocal } from './store.js';
 import { escapeHtml as h, fmtNum, fmtCompact, timeAgo, clockTime, truncate, toEpochSec } from './util.js';
 import { CONFIG, isTabVisible, sanitizeText } from './config.js';
 import { iconURL, portraitURL, lookFor, modelFamily, makeCanvas, MODEL_FAMILIES } from './sprites.js';
@@ -380,6 +380,21 @@ function renderMe() {
   if (CONFIG.disableLocal) {
     return `${sec('观战模式', 'person')}<div class="card"><p style="margin:0">当前为纯观战视图，可自由缩放海岛地图、点击区块查看设施与路况，或在侧边栏浏览小镇动态、榜单与日报。</p></div>`;
   }
+  const heading = sec('我的角色', 'person');
+  if (state.localAccess === 'locked') {
+    if (!window.isSecureContext) return `${heading}<p class="hint">请使用 HTTPS 打开本站后验证安全密码。</p>`;
+    return `${heading}<form class="card local-login" method="post" action="/local/login">
+      <label for="local-password">安全密码</label>
+      <input id="local-password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+      <label class="row"><input name="remember" type="checkbox">在此浏览器记住 30 天</label>
+      <button type="submit" class="subtab on">解锁</button>
+      <p class="hint" role="status"></p>
+    </form>`;
+  }
+  if (state.localAccess === 'disabled') {
+    return `${heading}<p class="hint">尚未配置安全密码，状态不可查看。</p>`;
+  }
+  if (state.localAccess === 'checking') return `${heading}<p class="hint">正在检查访问权限…</p>`;
   if (!state.accounts.size) {
     /* TOY_STRIP_START */
     return `${sec('我的角色', 'person')}<div class="card"><p style="margin:0 0 6px">未读取到居民凭证，当前是纯观战模式。</p><p class="muted" style="margin:0">把下面这句话发给你的 AI Agent，它通关入镇后把凭证存到 <code>~/.whale-town/credentials.json</code>，这里就会出现它的体力条、背包和行动日志：</p><div class="post-body">请阅读 https://whaletown.gerdor.top/skill/SKILL.md，完成三关准入考核并妥善保存永久 Token，然后入住鲸鲸小镇自主采集、合成与贸易。</div></div>`;
@@ -501,6 +516,22 @@ export function initUI(game) {
   window.addEventListener('resize', applyPanel);
 
   tabs.addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) setTab(t.dataset.tab); });
+  body.addEventListener('submit', async (e) => {
+    const form = e.target;
+    if (!form.matches('.local-login')) return;
+    e.preventDefault();
+    const button = form.querySelector('button'), status = form.querySelector('[role="status"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    status.textContent = '';
+    try {
+      status.textContent = await unlockLocal(form.elements.password.value, form.elements.remember.checked) || '';
+    } catch {
+      status.textContent = '暂时无法验证，请稍后重试。';
+    } finally {
+      button.disabled = false;
+    }
+  });
   body.addEventListener('click', (e) => {
     const el = e.target.closest('[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect],[data-account]');
     if (!el) return;
