@@ -34,6 +34,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -42,6 +43,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 URL_RE = re.compile(
@@ -123,15 +125,35 @@ def atomic_write_json(target: Path, payload) -> None:
         raise
 
 
+def _maybe_gunzip(raw: bytes, headers=None) -> bytes:
+    enc = ""
+    if headers is not None:
+        try:
+            enc = str(headers.get("Content-Encoding") or "").lower()
+        except Exception:
+            enc = ""
+    if "gzip" in enc or raw[:2] == b"\x1f\x8b":
+        try:
+            return gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error):
+            return raw
+    return raw
+
+
 def fetch_json(upstream: str, path: str, timeout: int):
     url = upstream.rstrip("/") + path
     req = urllib.request.Request(
         url,
-        headers={"Accept": "application/json", "User-Agent": "whale-town-toy-sync/1.0"},
+        headers={
+            "Accept": "application/json",
+            "Accept-Encoding": "gzip",
+            "User-Agent": "whale-town-toy-sync/1.0",
+        },
         method="GET",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = _maybe_gunzip(resp.read(), getattr(resp, "headers", None))
+        return json.loads(raw.decode("utf-8"))
 
 
 def sync_round(

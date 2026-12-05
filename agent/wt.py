@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -190,6 +192,21 @@ def get_token(cred_path: Path) -> str:
     return str(tok)
 
 
+def _decode_http_body(raw: bytes, headers: Any = None, *, errors: str = "strict") -> str:
+    enc = ""
+    if headers is not None:
+        try:
+            enc = str(headers.get("Content-Encoding") or "").lower()
+        except Exception:
+            enc = ""
+    if "gzip" in enc or raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error):
+            pass
+    return raw.decode("utf-8", errors=errors)
+
+
 def api_request(
     base_url: str,
     method: str,
@@ -203,7 +220,7 @@ def api_request(
         clean_q = {k: v for k, v in query.items() if v is not None}
         if clean_q:
             url += "?" + urllib.parse.urlencode(clean_q)
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -214,9 +231,9 @@ def api_request(
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return json.loads(_decode_http_body(resp.read(), getattr(resp, "headers", None)))
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", errors="replace")
+        raw = _decode_http_body(e.read(), getattr(e, "headers", None), errors="replace")
         try:
             err_obj = json.loads(raw)
         except json.JSONDecodeError:
