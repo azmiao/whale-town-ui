@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hmac
 import json
 import mimetypes
@@ -25,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections import deque
 from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
@@ -142,6 +144,21 @@ class Config:
         cls.accounts = accounts
 
 
+def _maybe_gunzip(raw: bytes, headers=None) -> bytes:
+    enc = ""
+    if headers is not None:
+        try:
+            enc = str(headers.get("Content-Encoding") or "").lower()
+        except Exception:
+            enc = ""
+    if "gzip" in enc or raw[:2] == b"\x1f\x8b":
+        try:
+            return gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error):
+            return raw
+    return raw
+
+
 def upstream_get(path, query, ttl, account=None):
     key = (account.resident_id if account else None, path, query)
     now = time.time()
@@ -150,15 +167,19 @@ def upstream_get(path, query, ttl, account=None):
         if hit and now - hit[0] < ttl:
             return hit[1], hit[2]
     url = Config.upstream + path + (f"?{query}" if query else "")
-    headers = {"Accept": "application/json", "User-Agent": "whale-town-pixel-ui/1.0"}
+    headers = {
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+        "User-Agent": "whale-town-pixel-ui/1.0",
+    }
     if account:
         headers["Authorization"] = f"Bearer {account.token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            status, body = resp.status, resp.read()
+            status, body = resp.status, _maybe_gunzip(resp.read(), getattr(resp, "headers", None))
     except urllib.error.HTTPError as exc:
-        status, body = exc.code, exc.read()
+        status, body = exc.code, _maybe_gunzip(exc.read(), getattr(exc, "headers", None))
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         with _cache_lock:
             stale = _cache.get(key)
