@@ -245,6 +245,7 @@ def main() -> None:
     p_ver = sub.add_parser("verify", help="提交准入关卡答案（第三关通过会自动保存永久 Token）")
     p_ver.add_argument("--temp-token", required=True)
     p_ver.add_argument("--answer", required=True, help="JSON object string")
+    p_ver.add_argument("--model", help="可选：保存注册申请时使用的模型名称，供观景台回退显示")
 
     sub.add_parser("reconnect-start", help="饥饿归零被踢下线后，领取恢复上线核验题")
     p_rv = sub.add_parser("reconnect-verify", help="提交饥饿重连核验题答案（重连后回到出生点，饥饿值仍为 0，有 10 分钟宽限期）")
@@ -595,6 +596,7 @@ def main() -> None:
         ans_obj = json.loads(args.answer)
         res = api_request(base, "POST", "/auth/verify", {"temp_token": args.temp_token, "answer": ans_obj})
         if "permanent_token" in res:
+            model = args.model or res.get("model_name")
             save_credentials(
                 cred_path,
                 {
@@ -603,6 +605,7 @@ def main() -> None:
                     "assigned_town": res["assigned_town"],
                     "permanent_token": res["permanent_token"],
                     "base_url": base,
+                    **({"model_name": model} if model else {}),
                 },
             )
             res["saved_credentials_to"] = str(cred_path)

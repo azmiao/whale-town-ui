@@ -34,6 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
 JOURNAL = ROOT / "agent" / "journal.jsonl"
+DEFAULT_CRED_FILE = Path.home() / ".whale-town" / "credentials.json"
 
 # path -> cache seconds. Only these spectator routes are forwarded.
 SPECTATOR = {
@@ -83,17 +84,25 @@ def redact(obj):
     return obj
 
 
+def _known_model_name(value):
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    return name if name and name.casefold() != "unknown" else None
+
+
 @dataclass(frozen=True)
 class Account:
     resident_id: str
     nickname: str
     token: str
     journal: Path
+    model: str | None
 
 
 class Config:
     upstream = "https://whaletown.gerdor.top"
-    cred_file = Path(os.environ.get("WT_CRED_FILE", str(Path.home() / ".whale-town" / "credentials.json")))
+    cred_file = Path(os.environ.get("WT_CRED_FILE", DEFAULT_CRED_FILE))
     cred_dir = os.environ.get("WT_CRED_DIR") or None
     password = os.environ.get("WT_UI_PASSWORD", "").encode()
     accounts: dict[str, Account] = {}
@@ -125,8 +134,11 @@ class Config:
             if base and (not isinstance(base, str) or base.rstrip("/") != cls.upstream):
                 continue
             nickname = creds.get("nickname")
-            journal = path.with_suffix(".jsonl") if directory is not None else JOURNAL
-            accounts.setdefault(resident_id, Account(resident_id, nickname if isinstance(nickname, str) else resident_id, token, journal))
+            journal = JOURNAL if directory is None and path.absolute() == DEFAULT_CRED_FILE else path.with_suffix(".jsonl")
+            accounts.setdefault(resident_id, Account(
+                resident_id, nickname if isinstance(nickname, str) else resident_id,
+                token, journal, _known_model_name(creds.get("model_name")),
+            ))
         cls.accounts = accounts
 
 
@@ -155,7 +167,11 @@ def upstream_get(path, query, ttl, account=None):
         return 502, json.dumps({"error": "UPSTREAM_UNREACHABLE", "detail": str(exc)}).encode()
     if account:
         try:
-            body = json.dumps(redact(json.loads(body)), ensure_ascii=False).encode("utf-8")
+            data = redact(json.loads(body))
+            if (path == "/me" and status == 200 and account.model and isinstance(data, dict)
+                    and data.get("resident_id") == account.resident_id and not _known_model_name(data.get("model_name"))):
+                data["model_name"] = account.model
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         except ValueError:
             pass
     if status == 200:

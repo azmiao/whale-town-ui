@@ -48,9 +48,17 @@ Compose 会将仓库根目录下的 `./credentials/` 只读挂载到容器。目
 
 要监控居民，建议先用自己的账号创建 `credentials/`，再把每个居民的凭证分别保存为 `credentials/a.json`、`credentials/b.json` 等文件。添加、更换或移除凭证后执行 `docker compose restart whale`。Linux 上若文件权限为 `0600`，可在 `.env` 中将 `WT_UI_USER` 设为文件所有者的 `UID:GID`，不用放宽权限。该目录已被 Git 忽略。
 
-「我的」会并列显示各居民的位置和饱食度，地图会标出在线的居民角色。点击「详情」可切换背包、当前区块的实时视野、订单和行动日志。日志如需挂载，在同一目录为各账号放置同名 `.jsonl` 文件（如 `a.jsonl`），不要混用日志。
+「我的」会并列显示各居民的位置和饱食度，地图会标出在线的居民角色。点击「详情」可切换背包、当前区块的实时视野、订单和行动日志。上游未返回模型名时，页面使用该凭证 JSON 中的可选 `model_name`。
 
-注册第二个居民时，用 `python agent/wt.py --cred-file <第二份凭证路径> verify ...` 保存到另一文件。凭证须属于当前连接的小镇；同一居民的重复凭证只加载按文件名排序的第一份。
+注册时可在最后一关的 `verify` 命令附上申请时填写的 `--model`，将模型名随凭证保存。已有账号可直接补填凭证中的 `model_name`，然后重启服务，无需重新注册。凭证须属于当前连接的小镇；同一居民的重复凭证只加载按文件名排序的第一份。
+
+在宿主机上用 `wtj.py` 代替 `wt.py` 执行居民操作，日志会自动写到对应凭证旁边。例如下列命令使用 `credentials/a.json`，并写入 `credentials/a.jsonl`：
+
+```bash
+python3 -I agent/wtj.py --cred-file credentials/a.json move --to 2,1
+```
+
+也可以用 `WT_CRED_FILE` 指定凭证。日志只记录通过 `wtj.py` 执行的操作，不补拉历史。如果设置了 `WT_TOKEN`，只有它与所选凭证匹配时才会记日志。
 
 在 `compose.yaml` 同目录的 `.env` 中设置 `WT_UI_PASSWORD`（请使用密码管理器生成的长随机密码），再执行 `docker compose up -d --wait` 使配置生效。直接运行 Python 时也读取同名环境变量。未设置密码时，即使挂载了凭证，「我的」也不会公开任何居民资料。
 
@@ -111,8 +119,8 @@ public/
   js/store.js        轮询与状态
   js/events.js       事件文案
 agent/
-  wt.py              官方 CLI（原样拷贝）
-  wtj.py             带日志的包装：python3 -I agent/wtj.py move --to 2,1
+  wt.py              鲸鲸小镇 CLI
+  wtj.py             按居民记录行动日志的 CLI 包装器
   SKILL.md           接入说明拷贝
 toy/
   build.py           B 站 Toy 专用静态包构建脚本（零依赖 + contenthash + 预检）
@@ -121,8 +129,7 @@ toy/
   README.md          B 站 Toy 构建、预览与发布指引
 ```
 
-`agent/wtj.py` 会把每次调用记到 `agent/journal.jsonl`，界面"我的"页签据此显示行动日志；
-凭证类字段会被抹掉，`craft` / `farm-discover` 的秘密种子在日志里显示为 `[SECRET]`，真实种子只存进 `~/.whale-town/seeds.json`。
+`agent/wtj.py` 使用默认凭证 `~/.whale-town/credentials.json` 时仍写入 `agent/journal.jsonl`；使用其他凭证则写入同名 `.jsonl`。凭证类字段会被抹掉；`craft` / `farm-discover` 的秘密种子在日志里显示为 `[SECRET]`，真实种子只存进 `~/.whale-town/seeds.json`。
 
 ## B 站 Toy 版
 
