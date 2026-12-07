@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Python syntax (py_compile)
+        run: python3 -m py_compile server.py toy/*.py toy/relay/*.py agent/*.py
+
+      - name: JS syntax (node --check)
+        run: |
+          status=0
+          for f in public/js/*.js; do
+            node --check "$f" || { echo "::error file=$f::node --check failed"; status=1; }
+          done
+          exit $status
+
+      - name: ES module link check
+        # Catches imports of names a module does not export (blank page in the browser);
+        # ReferenceErrors from missing browser globals are expected and ignored.
+        run: node scripts/check_modules.mjs
+
+      - name: Toy build preflight
+        run: |
+          python3 toy/build.py --local-preview | tee "$RUNNER_TEMP/toy-build.log"
+          grep -qF "OK: Toy build preflight passed." "$RUNNER_TEMP/toy-build.log" \
+            || { echo "::error::Toy build preflight did not report OK"; exit 1; }
