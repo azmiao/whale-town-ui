@@ -65,6 +65,8 @@ toy/
   preview_server.py  /toy/<slug>/ 嵌套子路径本地预览服务
   relay/             外部只读数据源方案（CDN 静态快照同步 / Cloudflare Worker）
   README.md          B 站 Toy 构建、预览与发布指引
+scripts/
+  check_modules.mjs  ES 模块链接检查（CI 与本地共用）
 ```
 
 `agent/wtj.py` 会把每次调用记到 `agent/journal.jsonl`，界面"我的"页签据此显示行动日志；
@@ -92,6 +94,17 @@ python3 toy/build.py --api-base https://your-cdn.example.com/whaletown --zip dis
 - 每个区块最多画出一部分小人（广场 46、其余约 22），优先显示本机角色、被选中的人、最近有事件的人和上榜居民；完整名单在侧边面板。
 - 未识别的事件类型会以通用样式进入列表，不会报错。
 - 所有来自接口的文本（昵称、广播、帖子、日志）在渲染前都做了 HTML 转义。
+
+## 检查
+
+每个 PR 和 main 上的 push 都会跑 [CI](.github/workflows/ci.yml)。提交前可以在本地跑同样的检查（只需要 Python 3 和 Node 18+，没有任何依赖）：
+
+```bash
+python3 -m py_compile server.py toy/*.py toy/relay/*.py agent/*.py
+for f in public/js/*.js; do node --check "$f"; done
+node scripts/check_modules.mjs      # 检查 import 的名字是否真的被导出，防止浏览器里整页白屏
+python3 toy/build.py --local-preview   # 输出末尾应为 OK: Toy build preflight passed.
+```
 
 ## License
 
