@@ -1,0 +1,29 @@
+/* WWE plugin. Uses the core palette variables from css/ui.css. */
+.wwe-av { width: 32px; height: 32px; object-fit: cover; border: 2px solid var(--ink); flex-shrink: 0; background: #1e293b; }
+.wwe-av-btn { position: relative; padding: 0; border: 0; background: transparent; flex-shrink: 0; display: block; cursor: pointer; }
+.wwe-av-btn .wwe-av { display: block; }
+.wwe-av-tip { position: absolute; left: 2px; right: 2px; bottom: 2px; background: rgba(59, 42, 30, .86); color: #fff3da; font-size: 9.5px; font-weight: 800; text-align: center; line-height: 1.35; }
+.wwe-av-btn:hover .wwe-av-tip { background: #b83b2f; }
+.wwe-pet { width: 16px; height: 16px; object-fit: cover; border: 1px solid var(--ink); }
+.wwe-mini { padding: 0 6px; font-size: 11px; }
+.wwe-win { color: var(--bad); }
+.wwe-sep { margin-top: 6px; border-top: 1px dashed #c9a66b; padding-top: 5px; }
+.wwe-match { padding: 8px 9px; margin-bottom: 7px; }
+.wwe-cd-row { justify-content: space-between; background: var(--paper); padding: 4px 7px; margin-bottom: 6px; box-shadow: 0 0 0 1px #c9a66b; }
+.wwe-phases { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 4px 0; }
+.wwe-ph { display: flex; flex-direction: column; align-items: center; padding: 3px 2px; background: var(--paper-2); box-shadow: 0 0 0 1px #c9a66b; font-size: 10.5px; color: var(--muted); font-weight: 700; }
+.wwe-ph b { font-size: 10px; color: #5a3113; }
+.wwe-ph.now { background: #fff3cf; color: #5a3113; box-shadow: 0 0 0 2px var(--good); }
+.wwe-odds-bar { display: flex; height: 22px; overflow: hidden; box-shadow: 0 0 0 2px var(--ink); font-size: 11px; color: #fff; font-weight: 800; }
+.wwe-odds-r, .wwe-odds-b { display: flex; align-items: center; justify-content: center; white-space: nowrap; overflow: hidden; padding: 0 4px; }
+.wwe-odds-r { background: #b83b2f; }
+.wwe-odds-b { background: #2b72b8; }
+.wwe-bracket { display: flex; flex-direction: column; gap: 8px; }
+.wwe-br-round { background: #fff6dc; box-shadow: 0 0 0 2px #c9a66b; padding: 6px 8px; }
+.wwe-br-title { font-size: 11.5px; font-weight: 900; color: #5a3113; margin-bottom: 5px; border-bottom: 1px dashed #c9a66b; padding-bottom: 3px; }
+.wwe-br-slot { padding: 4px 6px; margin-bottom: 4px; background: var(--paper); box-shadow: 0 0 0 1px rgba(90, 49, 19, .25); }
+.wwe-br-slot:last-child { margin-bottom: 0; }
+.wwe-text-log { margin-top: 6px; padding: 6px; background: #261b12; color: #f6e7c1; box-shadow: inset 0 0 0 1px #8a6a3f; max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+.wwe-tl-row { display: flex; gap: 6px; padding: 3px 4px; border-bottom: 1px dashed rgba(246, 231, 193, .16); }
+.wwe-tl-row .num { color: #f4c53c; min-width: 28px; flex-shrink: 0; }
+.wwe-tl-row.hl { background: rgba(200, 71, 58, .28); color: #fff; }
