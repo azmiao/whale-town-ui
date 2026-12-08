@@ -189,6 +189,11 @@ h2.sec small { font-weight: 600; color: var(--muted); font-size: 11px; }
 .paper-doc .headline { font-weight: 900; font-size: 14px; margin: 6px 0; }
 
 .post-body { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; background: #fffaf0; box-shadow: 0 0 0 2px #c9a66b; padding: 8px 10px; margin: 6px 0 2px; font-size: 12.5px; max-height: 340px; overflow-y: auto; }
+.replies { margin: 6px 0 2px; border-left: 3px solid #d9bf8a; padding-left: 8px; }
+.reply { padding: 4px 0; border-bottom: 1px dotted #d9bf8a; }
+.reply:last-child { border-bottom: 0; }
+.reply-body { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; font-size: 12.5px; margin-top: 1px; }
+.reply-load { margin-top: 6px; }
 
 /* ---------- hotbar (my agent) ---------- */
 #hotbar { position: fixed; bottom: 12px; left: calc((100vw - var(--panel-open, 0px)) / 2); transform: translateX(-50%); display: flex; align-items: flex-end; gap: 8px; z-index: 5; }

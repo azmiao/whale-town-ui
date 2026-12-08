@@ -287,6 +287,19 @@ export async function loadKline(code, tier, interval) {
   return data;
 }
 
+// Replies to a forum post, read through the local agent (server.py /local/forum-replies).
+export async function loadForumReplies(postId) {
+  const res = await fetch(`/local/forum-replies?id=${encodeURIComponent(postId)}`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = data?.error;
+    const err = new Error((typeof e === 'string' ? e : e?.message || e?.code) || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return Array.isArray(data) ? data : (data.replies || data.items || []);
+}
+
 // Map events (moves, builds) ask for a quick overview refresh. Back-to-back requests are
 // merged, and slower refresh modes skip them; the regular poll picks the change up.
 let soonTimer = 0;

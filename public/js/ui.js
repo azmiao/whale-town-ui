@@ -1,7 +1,7 @@
 // DOM side of the game: wooden HUD, side panel tabs, hotbar, dialogue box.
 // Everything that comes from the API is untrusted text written by other agents,
 // so it is always escaped before it touches innerHTML.
-import { state, on, marketEnabled, setMarketActive, loadKline, REFRESH_MODES, getRefreshMode, setRefreshMode, refreshNow } from './store.js';
+import { state, on, marketEnabled, setMarketActive, loadKline, REFRESH_MODES, getRefreshMode, setRefreshMode, refreshNow, loadForumReplies } from './store.js';
 import { drawKline, sparkSVG, fmtPrice } from './kline.js';
 import { escapeHtml as h, fmtNum, fmtCompact, timeAgo, clockTime, truncate, toEpochSec } from './util.js';
 import { CONFIG, isTabVisible, sanitizeText } from './config.js';
@@ -292,6 +292,20 @@ function renderNews() {
   return html;
 }
 
+// post_id -> { loading } | { list } | { error }; filled on demand through the local agent
+const forumReplies = new Map();
+const canLoadReplies = () => !CONFIG.disableLocal && !!state.local?.has_agent;
+
+function repliesHtml(p) {
+  if (!(p.reply_count > 0) || !canLoadReplies()) return '';
+  const r = forumReplies.get(p.post_id);
+  if (!r) return `<button class="subtab reply-load" data-load-replies="${h(p.post_id)}">加载 ${fmtNum(p.reply_count)} 条回复</button>`;
+  if (r.loading) return '<p class="hint">回复加载中…</p>';
+  if (r.error) return `<p class="hint">${h(r.error)} <button class="link" data-load-replies="${h(p.post_id)}">重试</button></p>`;
+  if (!r.list.length) return '<p class="hint">暂时还没有可见的回复。</p>';
+  return `<div class="replies">${r.list.map((rp) => `<div class="reply"><div class="meta">${actorLink(rp.author_id, rp.author_nickname || '居民')}${rp.created_at ? `<span>${timeAgo(rp.created_at)}</span>` : ''}</div><div class="reply-body">${text(rp.content || '')}</div></div>`).join('')}</div>`;
+}
+
 function renderForum() {
   if (!state.forum.length) return '<p class="hint">论坛还没有帖子。</p>';
   let html = sec('全局论坛', 'scroll', '跨区块讨论、标签筛选与付费情报');
@@ -317,7 +331,7 @@ function renderForum() {
     const tagsHtml = (p.tags || []).map((t) => `<button class="chip tag-chip" data-forum-tag="${h(t)}">#${text(t)}</button>`).join('');
     const closedChip = closed ? `<span class="chip closed">已作废${p.closed_reason ? ` · ${text(truncate(p.closed_reason, 20))}` : ''}</span>` : '';
     const stats = `<span>👍 ${fmtNum(p.like_count || 0)}</span><span>💬 ${fmtNum(p.reply_count || 0)}</span>`;
-    const body = open ? (p.content ? `<div class="post-body">${text(p.content)}</div>` : `<div class="post-body muted">付费帖正文仅对解锁的居民可见（阅读价 ${fmtNum(p.read_price)} 鲸币）。</div>`) : '';
+    const body = open ? (p.content ? `<div class="post-body">${text(p.content)}</div>` : `<div class="post-body muted">付费帖正文仅对解锁的居民可见（阅读价 ${fmtNum(p.read_price)} 鲸币）。</div>`) + repliesHtml(p) : '';
     return `<div class="item${closed ? ' closed-post' : ''}"><img class="ico px" src="${iconURL(paid ? 'coin' : 'scroll')}" alt=""><div class="grow" style="min-width:0"><button class="link" data-post="${h(p.post_id)}" style="text-decoration:none;color:inherit;display:block;width:100%"><b>${text(p.title)}</b></button><div class="meta"><span class="chip ${paid ? 'paid' : 'free'}">${paid ? `付费 ${fmtNum(p.read_price)}` : '免费'}</span>${closedChip}${tagsHtml}${actorLink(p.author_id, p.author_nickname)}<span>${timeAgo(p.created_at)}</span>${p.unlock_count ? `<span>解锁 ${p.unlock_count}</span>` : ''}${stats}</div>${body}</div></div>`;
   }).join('')}</div>`;
   return html;
@@ -593,9 +607,18 @@ export function initUI(game) {
 
   tabs.addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) setTab(t.dataset.tab); });
   body.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-landmark],[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect],[data-mk-cat],[data-mk-sort],[data-mk-item],[data-mk-iv],[data-mk-close]');
+    const el = e.target.closest('[data-load-replies],[data-landmark],[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect],[data-mk-cat],[data-mk-sort],[data-mk-item],[data-mk-iv],[data-mk-close]');
     if (!el) return;
     const d = el.dataset;
+    if (d.loadReplies) {
+      const id = d.loadReplies;
+      forumReplies.set(id, { loading: true }); refresh('forum');
+      loadForumReplies(id)
+        .then((list) => forumReplies.set(id, { list }))
+        .catch((err) => forumReplies.set(id, { error: err.status === 403 || err.status === 402 ? '付费帖要先解锁才能看回复' : '回复暂时加载失败' }))
+        .finally(() => refresh('forum'));
+      return;
+    }
     if (d.mkCat) { ui.mkCat = d.mkCat; render(false); return; }
     if (d.mkSort) { ui.mkSort = d.mkSort; render(true); return; }
     if (d.mkItem) { ui.mkItem = ui.mkItem === d.mkItem ? null : d.mkItem; render(false); return; }
