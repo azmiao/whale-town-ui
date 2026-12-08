@@ -21,6 +21,7 @@ export const CONFIG = {
     leaderboards: 45000,
     newspaper: 120000,
     forum: 60000,
+    market: 60000, // only while the market tab is open
   },
 };
 

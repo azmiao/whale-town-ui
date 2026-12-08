@@ -17,6 +17,10 @@ function spectatorUrl(name) {
   return `${base}${SPECTATOR_PATHS[name][style]}`;
 }
 
+// Market data only exists on the live API (proxy style); static snapshots don't carry it.
+export const marketEnabled = () => CONFIG.apiStyle !== 'static' && isTabVisible('market');
+const marketUrl = (name, qs = '') => `${String(CONFIG.apiBase || '').replace(/\/+$/, '')}/api/spectator/market/${name}${qs ? `?${qs}` : ''}`;
+
 const listeners = new Map();
 export function on(evt, fn) {
   if (!listeners.has(evt)) listeners.set(evt, new Set());
@@ -45,6 +49,9 @@ export const state = {
   journal: [],
   online: true,
   lastSync: 0,
+  market: null, // /api/spectator/market/summary (only fetched while the market tab is open)
+  marketAt: 0,
+  marketError: null,
 };
 
 async function getJSON(path) {
@@ -192,24 +199,113 @@ function setOnline(v) {
   emit('online', v);
 }
 
-function loop(fn, everyMs, { critical = false } = {}) {
-  let failures = 0;
+// Refresh modes only ever slow polling down: 'std' keeps each feed's own pace,
+// the others set a minimum interval (seconds) for every network poll.
+export const REFRESH_MODES = [['std', '标准'], ['30', '30秒'], ['60', '1分钟'], ['300', '5分钟']];
+const REFRESH_KEY = 'whaleTown.refreshMode';
+let refreshMode = 'std';
+try { const saved = localStorage.getItem(REFRESH_KEY); if (REFRESH_MODES.some(([id]) => id === saved)) refreshMode = saved; } catch { /* storage blocked */ }
+const refreshFloor = () => (refreshMode === 'std' ? 0 : Number(refreshMode) * 1000);
+export const getRefreshMode = () => refreshMode;
+
+const loops = new Set();
+function loop(fn, everyMs, { critical = false, slowable = true } = {}) {
+  let failures = 0, timer = 0, busy = false, stopped = false;
+  const delay = () => {
+    const base = typeof everyMs === 'function' ? everyMs() : everyMs;
+    return slowable ? Math.max(base, refreshFloor()) : base;
+  };
+  const schedule = (ms) => { clearTimeout(timer); if (!stopped) timer = setTimeout(tick, ms); };
   const tick = async () => {
-    const delay = typeof everyMs === 'function' ? everyMs() : everyMs;
-    if (document.hidden && (CONFIG.pauseWhenHidden || !critical)) { setTimeout(tick, delay); return; }
+    if (stopped || busy) return;
+    if (document.hidden && (CONFIG.pauseWhenHidden || !critical)) { schedule(delay()); return; }
+    busy = true;
     try { await fn(); failures = 0; } catch (err) {
       failures++;
       if (critical && failures >= 2) setOnline(false);
       if (failures <= 2) console.warn('[store]', err.message);
     }
-    const nextDelay = typeof everyMs === 'function' ? everyMs() : everyMs;
-    setTimeout(tick, nextDelay * Math.min(4, 1 + failures));
+    busy = false;
+    schedule(delay() * Math.min(4, 1 + failures));
   };
+  const entry = {
+    now() { if (!busy && !stopped) { clearTimeout(timer); failures = 0; tick(); } },
+    reschedule() { if (!busy && !stopped) schedule(delay()); },
+    stop() { stopped = true; clearTimeout(timer); loops.delete(entry); },
+  };
+  loops.add(entry);
   tick();
+  return () => entry.stop();
 }
 
+export function setRefreshMode(mode) {
+  if (!REFRESH_MODES.some(([id]) => id === mode) || mode === refreshMode) return;
+  const faster = refreshFloor() > (mode === 'std' ? 0 : Number(mode) * 1000);
+  refreshMode = mode;
+  try { localStorage.setItem(REFRESH_KEY, mode); } catch { /* storage blocked */ }
+  // switching to a faster mode shouldn't wait out the old (long) timer
+  for (const l of loops) (faster ? l.now() : l.reschedule());
+  emit('refreshMode', mode);
+}
+
+// Polls every feed right away (the UI rate-limits the button).
+export function refreshNow() {
+  for (const l of loops) l.now();
+}
+
+let marketActive = false;
+async function pollMarket(force = false) {
+  if (!marketEnabled() || (!marketActive && !force)) return;
+  try {
+    state.market = await getJSON(marketUrl('summary'));
+    state.marketError = null;
+    state.marketAt = Date.now();
+  } catch (err) {
+    state.marketError = err.message;
+    throw err;
+  } finally {
+    emit('market', state.market);
+  }
+}
+
+// The UI tells us when the market tab is on screen; summaries are only polled then.
+export function setMarketActive(on) {
+  marketActive = !!on;
+  if (marketActive && Date.now() - state.marketAt > 30000) pollMarket().catch(() => {});
+}
+
+const klineCache = new Map();
+export async function loadKline(code, tier, interval) {
+  const key = `${code}|${tier}|${interval}`;
+  const hit = klineCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.data;
+  const qs = new URLSearchParams({ item_code: code, interval, limit: '120' });
+  if (tier && tier !== 'ALL') qs.set('quality_tier', tier);
+  const data = await getJSON(marketUrl('kline', qs.toString()));
+  klineCache.set(key, { at: Date.now(), data });
+  if (klineCache.size > 40) klineCache.delete(klineCache.keys().next().value);
+  return data;
+}
+
+// Replies to a forum post, read through the local agent (server.py /local/forum-replies).
+export async function loadForumReplies(postId) {
+  const res = await fetch(`/local/forum-replies?id=${encodeURIComponent(postId)}`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = data?.error;
+    const err = new Error((typeof e === 'string' ? e : e?.message || e?.code) || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return Array.isArray(data) ? data : (data.replies || data.items || []);
+}
+
+// Map events (moves, builds) ask for a quick overview refresh. Back-to-back requests are
+// merged, and slower refresh modes skip them; the regular poll picks the change up.
+let soonTimer = 0;
 export async function refreshOverviewSoon(delay = 1500) {
-  setTimeout(() => pollOverview().catch(() => {}), delay);
+  if (refreshMode !== 'std' || soonTimer) return;
+  soonTimer = setTimeout(() => { soonTimer = 0; pollOverview().catch(() => {}); }, delay);
 }
 
 let visibilityBound = false;
@@ -251,10 +347,13 @@ export async function start() {
   if (isTabVisible('forum')) {
     loop(pollForum, pm.forum || 60000);
   }
+  if (marketEnabled()) {
+    loop(pollMarket, pm.market || 60000);
+  }
   if (!CONFIG.disableLocal) {
     loop(pollLocal, 5000);
     loop(pollLocalBlock, 8000);
     loop(pollOrders, 30000);
-    loop(pollJournal, 3000);
+    loop(pollJournal, 3000, { slowable: false }); // local file, no network
   }
 }

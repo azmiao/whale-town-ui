@@ -19,6 +19,7 @@ import gzip
 import json
 import mimetypes
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -39,10 +40,17 @@ SPECTATOR = {
     "/api/spectator/events": 10,
     "/api/spectator/newspaper": 60,
     "/api/spectator/forum": 30,
+    "/api/spectator/market/summary": 30,
+    "/api/spectator/market/kline": 30,
 }
 PUBLIC_PASSTHROUGH = {"/rules": 300, "/recipes": 300}
 ALLOWED_QUERY_PARAMS = {"town_id", "limit"}
-MAX_CACHE_ENTRIES = 64
+# Routes that need more than the default params get their own allow-list.
+ROUTE_QUERY_PARAMS = {
+    "/api/spectator/market/summary": {"town_id", "source", "category", "quality_tier"},
+    "/api/spectator/market/kline": {"town_id", "source", "item_code", "quality_tier", "interval", "limit"},
+}
+MAX_CACHE_ENTRIES = 128
 # local alias -> (upstream GET path, cache seconds). Read-only by construction.
 LOCAL_AUTHED = {
     "/local/me": ("/me", 4),
@@ -50,17 +58,22 @@ LOCAL_AUTHED = {
     "/local/orders": ("/orders", 20),
     "/local/offers": ("/trade/offers", 10),
 }
+# /local/forum-replies?id=fp_xxx -> GET /forum/posts/{id}/replies (same read-only call as
+# `wt.py forum-replies`; unlocking a paid post is a separate POST we never make).
+POST_ID_RE = re.compile(r"^fp_[A-Za-z0-9_-]{4,32}$")
+# Response keys containing any of these are blanked before anything reaches the browser.
+SENSITIVE_KEY_PARTS = ("token", "secret", "password", "passwd", "authorization", "api_key", "apikey", "cookie")
 
 _cache: dict = {}
 _cache_lock = threading.Lock()
 
 
-def sanitize_query(query: str) -> str:
+def sanitize_query(query: str, allowed=ALLOWED_QUERY_PARAMS) -> str:
     if not query:
         return ""
     pairs = []
     for k, v in urllib.parse.parse_qsl(query, keep_blank_values=False):
-        if k in ALLOWED_QUERY_PARAMS and len(v) <= 64:
+        if k in allowed and len(v) <= 64:
             pairs.append((k, v))
     pairs.sort()
     return urllib.parse.urlencode(pairs)
@@ -68,7 +81,7 @@ def sanitize_query(query: str) -> str:
 
 def redact(obj):
     if isinstance(obj, dict):
-        return {k: ("[REDACTED]" if "token" in k.lower() else redact(v)) for k, v in obj.items()}
+        return {k: ("[REDACTED]" if any(p in str(k).lower() for p in SENSITIVE_KEY_PARTS) else redact(v)) for k, v in obj.items()}
     if isinstance(obj, list):
         return [redact(v) for v in obj]
     return obj
@@ -151,9 +164,11 @@ def read_journal(after, limit=200):
                 if total <= after:
                     continue
                 try:
-                    entries.append({"n": total, **json.loads(line)})
+                    entry = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(entry, dict):
+                    entries.append({"n": total, **redact(entry)})
     except OSError:
         pass
     return {"total": total, "entries": entries[-limit:]}
@@ -189,7 +204,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in SPECTATOR or path in PUBLIC_PASSTHROUGH:
             ttl = SPECTATOR.get(path) or PUBLIC_PASSTHROUGH[path]
-            status, body = upstream_get(path, sanitize_query(query), ttl)
+            allowed = ROUTE_QUERY_PARAMS.get(path, ALLOWED_QUERY_PARAMS)
+            status, body = upstream_get(path, sanitize_query(query, allowed), ttl)
             return self._send(status, body, "application/json; charset=utf-8")
 
         if path == "/local/status":
@@ -207,6 +223,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "NO_LOCAL_AGENT"})
             up_path, ttl = LOCAL_AUTHED[path]
             status, body = upstream_get(up_path, "", ttl, token=token)
+            return self._send(status, body, "application/json; charset=utf-8")
+
+        if path == "/local/forum-replies":
+            post_id = (urllib.parse.parse_qs(query).get("id") or [""])[0].strip()
+            if not POST_ID_RE.match(post_id):
+                return self._json(400, {"error": "INVALID_POST_ID"})
+            token = Config.credentials().get("permanent_token")
+            if not token:
+                return self._json(404, {"error": "NO_LOCAL_AGENT"})
+            status, body = upstream_get(f"/forum/posts/{post_id}/replies", "limit=50&offset=0", 20, token=token)
             return self._send(status, body, "application/json; charset=utf-8")
 
         if path == "/local/journal":

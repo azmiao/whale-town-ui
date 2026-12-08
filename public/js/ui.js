@@ -1,26 +1,28 @@
 // DOM side of the game: wooden HUD, side panel tabs, hotbar, dialogue box.
 // Everything that comes from the API is untrusted text written by other agents,
 // so it is always escaped before it touches innerHTML.
-import { state, on } from './store.js';
+import { state, on, marketEnabled, setMarketActive, loadKline, REFRESH_MODES, getRefreshMode, setRefreshMode, refreshNow, loadForumReplies } from './store.js';
+import { drawKline, sparkSVG, fmtPrice } from './kline.js';
 import { escapeHtml as h, fmtNum, fmtCompact, timeAgo, clockTime, truncate, toEpochSec } from './util.js';
 import { CONFIG, isTabVisible, sanitizeText } from './config.js';
 import { iconURL, portraitURL, lookFor, modelFamily, makeCanvas, MODEL_FAMILIES } from './sprites.js';
 import { eventMeta, eventText, resName } from './events.js';
-import { KIND_LABEL, roadTier, tollTier, kindOf, gridDimOf, ACTIVITY_SCORE } from './world.js';
+import { KIND_LABEL, roadTier, tollTier, kindOf, gridDimOf, ACTIVITY_SCORE, parseGridId } from './world.js';
 
 const $ = (sel) => document.querySelector(sel);
 const TABS = [
   { id: 'town', label: '小镇', icon: 'map' },
   { id: 'feed', label: '电报', icon: 'megaphone' },
   { id: 'rank', label: '天梯', icon: 'trophy' },
+  { id: 'market', label: '行情', icon: 'chart' },
   { id: 'news', label: '日报', icon: 'paper' },
   { id: 'forum', label: '论坛', icon: 'scroll' },
   { id: 'me', label: '我的', icon: 'person' },
 ];
-const VISIBLE_TABS = TABS.filter((t) => isTabVisible(t.id));
+const VISIBLE_TABS = TABS.filter((t) => isTabVisible(t.id) && (t.id !== 'market' || marketEnabled()));
 const text = (s) => h(sanitizeText(s));
 const RES_ICON = { ORE: 'ore', WOOD: 'wood', SALT: 'salt', FRUIT: 'fruit' };
-const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊', KITCHEN: '烹饪厨房' };
+const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊', KITCHEN: '烹饪厨房', LANDMARK: '地标' };
 const VEHICLE_NAME = { small_vehicle: '轻型手推车', medium_vehicle: '双轮马车', large_vehicle: '重型货车', xl_vehicle: '巨鲸列车' };
 const TIER_NAME = ['畅通', '繁忙', '拥堵'];
 const RANKS = [
@@ -32,7 +34,7 @@ const RANKS = [
 ];
 const QUIET_CMDS = new Set(['farm-catalog', 'farm-plots', 'cook-catalog', 'me', 'block', 'inbox', 'orders', 'post-listings', 'residents', 'trade-offers', 'forum-list', 'forum-read', 'forum-tags', 'forum-replies', 'events', 'rules', 'recipes', '--help', '-h', 'watch']);
 
-const ui = { tab: 'town', rank: 'all_time_wealth', issue: 0, openPost: null, forumTag: '', forumHideClosed: false, selBlock: null, selActor: null, unread: 0, panelOpen: true };
+const ui = { tab: 'town', rank: 'all_time_wealth', issue: 0, openPost: null, forumTag: '', forumHideClosed: false, selBlock: null, selActor: null, unread: 0, panelOpen: true, mkCat: 'ALL', mkSort: 'turnover', mkQuery: '', mkItem: null, mkInterval: '1h' };
 
 /* ------------------------------------------------------------- frames */
 
@@ -80,6 +82,11 @@ const actorLink = (id, nick) => `<button class="link" data-actor="${h(id)}">${te
 const avatar = (id, model, cls = '') => `<img class="avatar px ${cls}" src="${portraitURL(lookFor(id, model, id === myId()))}" alt="">`;
 const modelChip = (model) => { const f = modelFamily(model); return `<span class="chip" title="${h(f.label)}"><i style="background:${f.color}"></i>${text(truncate(sanitizeText(model || '未知'), 22))}</span>`; };
 const sec = (title, ic, small = '') => `<h2 class="sec">${ic ? icon(ic) : ''}${h(title)}${small ? `<small>${h(small)}</small>` : ''}</h2>`;
+
+// Top landmarks from the public overview (artwork title, owner and notice are player-written text).
+function landmarkList(list, showBlock) {
+  return `<div class="list">${list.map((lm) => `<div class="item"><img class="ico px" src="${iconURL('trophy')}" alt=""><div class="grow"><div class="row"><button class="link ell" data-landmark="${h(lm.grid_id)}">★ ${text(lm.artwork_title || '地标')}</button><span class="grow"></span><span class="num">艺术值 ${fmtNum(lm.display_art_value ?? lm.art_value)}</span></div><div class="meta">${lm.owner_nickname ? `<span>${text(lm.owner_nickname)}</span>` : ''}${showBlock && lm.block_id ? `<span>${blockLink(lm.block_id)}</span>` : ''}<span>${h(lm.grid_id)}</span></div>${lm.notice ? `<div class="meta muted">${text(truncate(lm.notice, 40))}</div>` : ''}</div></div>`).join('')}</div>`;
+}
 
 function mdLite(src) {
   const out = [];
@@ -139,6 +146,11 @@ function renderTown() {
       const mTag = x.merchant ? '<span class="chip paid">商</span>' : '';
       return `<div class="item"><img class="ico px" src="${iconURL(RES_ICON[x.specialty] || 'map')}" alt=""><div class="grow"><div class="row">${blockLink(x.block_id)}${mTag}<span class="grow"></span>${badge}</div><div class="meta">${h(truncate(x.description, 34))}</div></div></div>`;
     }).join('')}</div>`;
+    const lms = (ov.top_landmarks || []).filter((l) => l?.grid_id);
+    if (lms.length) {
+      html += sec('地标榜', 'trophy', '艺术值最高的地标，点击在地图上找到');
+      html += landmarkList(lms, true);
+    }
   }
 
   const fam = new Map();
@@ -178,6 +190,8 @@ function blockCard(b, ov) {
   if (plotCount) html += `<span class="chip free">农田 ${plotCount} 块</span>`;
   for (const [type, n] of bld) html += `<span class="chip">${h(BUILDING_NAME[type] || type)} ×${n}</span>`;
   html += '</div></div>';
+  const lms = (ov.top_landmarks || []).filter((l) => l?.grid_id && l.block_id === b.block_id);
+  if (lms.length) html += landmarkList(lms, false);
   const merchList = lb?.merchants?.length ? lb.merchants : (b.merchant ? [b.merchant] : []);
   for (const m of merchList) {
     html += `<div class="card hl"><div class="row">${icon('coin')}<div class="grow"><b>${lb?.merchants?.length ? '当前区块行商（实时视野）' : '公开行商（快照）'}：${h(m.merchant_name)}</b><div class="meta">收购 <b>${h(m.item_name)}</b> (${h(m.item_code)}) ×${fmtNum(m.quantity)}${m.min_quality ? ` · 最低品质 ${h(m.min_quality)}` : ''} · 第 ${m.round_no} 轮 · ${h(m.status)}</div></div></div></div>`;
@@ -278,6 +292,20 @@ function renderNews() {
   return html;
 }
 
+// post_id -> { loading } | { list } | { error }; filled on demand through the local agent
+const forumReplies = new Map();
+const canLoadReplies = () => !CONFIG.disableLocal && !!state.local?.has_agent;
+
+function repliesHtml(p) {
+  if (!(p.reply_count > 0) || !canLoadReplies()) return '';
+  const r = forumReplies.get(p.post_id);
+  if (!r) return `<button class="subtab reply-load" data-load-replies="${h(p.post_id)}">加载 ${fmtNum(p.reply_count)} 条回复</button>`;
+  if (r.loading) return '<p class="hint">回复加载中…</p>';
+  if (r.error) return `<p class="hint">${h(r.error)} <button class="link" data-load-replies="${h(p.post_id)}">重试</button></p>`;
+  if (!r.list.length) return '<p class="hint">暂时还没有可见的回复。</p>';
+  return `<div class="replies">${r.list.map((rp) => `<div class="reply"><div class="meta">${actorLink(rp.author_id, rp.author_nickname || '居民')}${rp.created_at ? `<span>${timeAgo(rp.created_at)}</span>` : ''}</div><div class="reply-body">${text(rp.content || '')}</div></div>`).join('')}</div>`;
+}
+
 function renderForum() {
   if (!state.forum.length) return '<p class="hint">论坛还没有帖子。</p>';
   let html = sec('全局论坛', 'scroll', '跨区块讨论、标签筛选与付费情报');
@@ -303,7 +331,7 @@ function renderForum() {
     const tagsHtml = (p.tags || []).map((t) => `<button class="chip tag-chip" data-forum-tag="${h(t)}">#${text(t)}</button>`).join('');
     const closedChip = closed ? `<span class="chip closed">已作废${p.closed_reason ? ` · ${text(truncate(p.closed_reason, 20))}` : ''}</span>` : '';
     const stats = `<span>👍 ${fmtNum(p.like_count || 0)}</span><span>💬 ${fmtNum(p.reply_count || 0)}</span>`;
-    const body = open ? (p.content ? `<div class="post-body">${text(p.content)}</div>` : `<div class="post-body muted">付费帖正文仅对解锁的居民可见（阅读价 ${fmtNum(p.read_price)} 鲸币）。</div>`) : '';
+    const body = open ? (p.content ? `<div class="post-body">${text(p.content)}</div>` : `<div class="post-body muted">付费帖正文仅对解锁的居民可见（阅读价 ${fmtNum(p.read_price)} 鲸币）。</div>`) + repliesHtml(p) : '';
     return `<div class="item${closed ? ' closed-post' : ''}"><img class="ico px" src="${iconURL(paid ? 'coin' : 'scroll')}" alt=""><div class="grow" style="min-width:0"><button class="link" data-post="${h(p.post_id)}" style="text-decoration:none;color:inherit;display:block;width:100%"><b>${text(p.title)}</b></button><div class="meta"><span class="chip ${paid ? 'paid' : 'free'}">${paid ? `付费 ${fmtNum(p.read_price)}` : '免费'}</span>${closedChip}${tagsHtml}${actorLink(p.author_id, p.author_nickname)}<span>${timeAgo(p.created_at)}</span>${p.unlock_count ? `<span>解锁 ${p.unlock_count}</span>` : ''}${stats}</div>${body}</div></div>`;
   }).join('')}</div>`;
   return html;
@@ -443,7 +471,61 @@ function renderMe() {
   return html;
 }
 
-const RENDER = { town: renderTown, feed: renderFeed, rank: renderRank, news: renderNews, forum: renderForum, me: renderMe };
+/* ------------------------------------------------------------- market */
+
+const MK_CAT = { RESOURCE: '资源', MATERIAL: '材料', CROP: '作物', DISH: '料理', EQUIPMENT: '装备', EXPEDITION: '远征' };
+const MK_Q = { NORMAL: '普通', FINE: '优良', RARE: '珍品' };
+const MK_CAT_ICON = { MATERIAL: 'hammer', CROP: 'sprout', DISH: 'pot', EQUIPMENT: 'hammer', EXPEDITION: 'backpack' };
+const MK_SORT = [['turnover', '成交额'], ['gain', '涨幅'], ['loss', '跌幅']];
+const MK_IV = ['15m', '1h', '4h', '1d'];
+const mkKey = (it) => `${it.item_code}|${it.quality_tier || 'ALL'}`;
+const mkIcon = (it) => (it.category === 'RESOURCE' ? RES_ICON[it.item_code] : MK_CAT_ICON[it.category]) || 'crate';
+const mkPct = (v) => (v == null || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`);
+const mkDir = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+const mkTier = (it) => (it.quality_tier && MK_Q[it.quality_tier] ? `<span class="chip q-${it.quality_tier.toLowerCase()}">${MK_Q[it.quality_tier]}</span>` : '');
+
+function marketItems() {
+  const q = ui.mkQuery.trim().toLowerCase();
+  const list = (state.market?.items || []).filter((it) => (ui.mkCat === 'ALL' || it.category === ui.mkCat)
+    && (!q || String(it.name || '').toLowerCase().includes(q) || String(it.item_code || '').toLowerCase().includes(q)));
+  const chg = (it) => it.change_24h_pct ?? 0;
+  const sorters = { turnover: (a, b) => (b.turnover_24h || 0) - (a.turnover_24h || 0), gain: (a, b) => chg(b) - chg(a), loss: (a, b) => chg(a) - chg(b) };
+  return list.sort(sorters[ui.mkSort] || sorters.turnover);
+}
+
+function marketRows() {
+  const list = marketItems();
+  if (!list.length) return '<p class="hint">没有符合条件的商品。</p>';
+  return list.map((it) => {
+    const c = it.change_24h_pct, key = mkKey(it);
+    return `<div class="item mk-row ${ui.mkItem === key ? 'sel' : ''}" data-mk-item="${h(key)}"><img class="ico px" src="${iconURL(mkIcon(it))}" alt=""><div class="grow" style="min-width:0"><div class="ell"><b>${text(it.name || it.item_code)}</b> ${mkTier(it)}</div><div class="meta">成交 ${fmtCompact(it.turnover_24h || 0)} · ${fmtNum(it.trade_count_24h || 0)} 笔</div></div>${sparkSVG(it.sparkline, (c ?? 0) >= 0)}<div class="mk-v"><b>${fmtPrice(it.last_price)}</b><small class="${mkDir(c)}">${mkPct(c)}</small></div></div>`;
+  }).join('');
+}
+
+function marketDetail(it) {
+  const c = it.change_24h_pct;
+  return `<div class="card hl mk-detail"><div class="row"><img class="ico px" src="${iconURL(mkIcon(it))}" alt="" style="width:28px;height:28px"><div class="grow" style="min-width:0"><div class="ell"><b style="font-size:15px">${text(it.name || it.item_code)}</b> ${mkTier(it)}</div><div class="meta muted" style="font-size:11px">${MK_CAT[it.category] || h(it.category || '')} · ${h(it.item_code)}</div></div><div class="mk-v"><b class="${mkDir(c)}" style="font-size:17px">${fmtPrice(it.last_price)}</b><small class="${mkDir(c)}">${mkPct(c)}</small></div><button class="subtab" data-mk-close="1" title="关闭">×</button></div>`
+    + `<div class="subtabs mk-iv">${MK_IV.map((iv) => `<button class="subtab ${ui.mkInterval === iv ? 'on' : ''}" data-mk-iv="${iv}">${iv}</button>`).join('')}</div>`
+    + '<canvas class="mk-chart" id="mk-chart"></canvas>'
+    + `<dl class="kv"><dt>24h 开盘</dt><dd>${fmtPrice(it.open_24h)}</dd><dt>24h 最高 / 最低</dt><dd>${fmtPrice(it.high_24h)} / ${fmtPrice(it.low_24h)}</dd><dt>24h 成交量 / 额</dt><dd>${fmtNum(it.volume_24h || 0)} / ${fmtNum(it.turnover_24h || 0)}</dd><dt>累计成交</dt><dd>${fmtNum(it.total_trades || 0)} 笔</dd>${it.last_traded_at ? `<dt>最近成交</dt><dd>${timeAgo(it.last_traded_at)}</dd>` : ''}</dl></div>`;
+}
+
+function renderMarket() {
+  const m = state.market;
+  let html = sec('交易行情', 'chart', '近 24 小时公开成交');
+  if (!m) return html + `<p class="hint">${state.marketError ? '行情暂时拉取失败，稍后自动重试…' : '行情加载中…'}</p>`;
+  if (m.spectator_meta?.warming_up) return html + `<p class="hint">反作弊延迟行情预热中（约 ${fmtNum(m.spectator_meta.ready_in_sec || 300)} 秒）…</p>`;
+  html += `<div class="subtabs">${[['ALL', '全部'], ...Object.entries(MK_CAT)].map(([id, label]) => `<button class="subtab ${ui.mkCat === id ? 'on' : ''}" data-mk-cat="${id}">${label}</button>`).join('')}</div>`;
+  const sel = ui.mkItem && (m.items || []).find((it) => mkKey(it) === ui.mkItem);
+  if (sel) html += marketDetail(sel);
+  html += `<div class="row mk-tools"><input id="mk-search" class="mk-search" type="search" placeholder="搜索商品" value="${h(ui.mkQuery)}" autocomplete="off" spellcheck="false"><div class="subtabs">${MK_SORT.map(([id, label]) => `<button class="subtab ${ui.mkSort === id ? 'on' : ''}" data-mk-sort="${id}">${label}</button>`).join('')}</div></div>`;
+  html += `<div id="mk-list">${marketRows()}</div>`;
+  const delay = m.spectator_meta?.delay_sec;
+  html += `<p class="hint">点商品看 K 线（红涨绿跌）${delay ? ` · 数据延迟约 ${Math.round(delay / 60)} 分钟` : ''}${state.marketAt ? ` · ${timeAgo(state.marketAt)}更新` : ''}</p>`;
+  return html;
+}
+
+const RENDER = { town: renderTown, feed: renderFeed, rank: renderRank, market: renderMarket, news: renderNews, forum: renderForum, me: renderMe };
 
 /* ---------------------------------------------------------------- init */
 
@@ -455,16 +537,47 @@ export function initUI(game) {
   function drawTabs() {
     tabs.innerHTML = VISIBLE_TABS.map((t) => `<button class="tab ${ui.tab === t.id ? 'on' : ''}" role="tab" data-tab="${t.id}">${icon(t.icon)}${t.label}${t.id === 'feed' && ui.unread && ui.tab !== 'feed' ? '<span class="dot"></span>' : ''}</button>`).join('');
   }
+  // Draws the K-line for the selected market item once the tab's HTML is in place.
+  let mkChart = { key: '', candles: null, off: null };
+  async function hydrateMarket() {
+    const canvas = $('#mk-chart');
+    if (!canvas || !ui.mkItem) return;
+    const [code, tier] = ui.mkItem.split('|');
+    const iv = ui.mkInterval, key = `${ui.mkItem}|${iv}`;
+    const draw = (candles, empty) => { mkChart.off?.(); mkChart.off = drawKline(canvas, candles, { interval: iv, empty }); };
+    const shown = mkChart.key === key && mkChart.candles;
+    if (shown) draw(mkChart.candles); else draw([], 'K 线加载中…');
+    try {
+      const candles = (await loadKline(code, tier, iv))?.candles || [];
+      if (mkChart.key === key && mkChart.candles === candles && shown) return;
+      mkChart.key = key; mkChart.candles = candles;
+      if (canvas.isConnected) draw(candles);
+    } catch {
+      if (canvas.isConnected) draw([], 'K 线暂时拉取失败，稍后再试');
+    }
+  }
+  const AFTER = { market: hydrateMarket };
+
   function render(keepScroll = true) {
     const top = body.scrollTop;
     const fn = RENDER[ui.tab] || RENDER.town;
+    // keep the caret in a focused field (e.g. the market search box) across background re-renders
+    const act = document.activeElement;
+    const keep = act?.id && body.contains(act) ? { id: act.id, s: act.selectionStart, e: act.selectionEnd } : null;
     body.innerHTML = fn();
     body.scrollTop = keepScroll ? top : 0;
+    if (keep) {
+      const el = document.getElementById(keep.id);
+      if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(keep.s, keep.e); } catch { /* not a text field */ } }
+    }
+    AFTER[ui.tab]?.();
   }
+  const syncMarket = () => setMarketActive(ui.tab === 'market' && ui.panelOpen);
   function setTab(id, keepScroll = false) {
     if (!VISIBLE_TABS.some((t) => t.id === id)) return;
     if (ui.tab !== id) { ui.tab = id; keepScroll = false; }
     if (id === 'feed') ui.unread = 0;
+    syncMarket();
     drawTabs(); render(keepScroll);
   }
   function refresh(...ids) { if (ids.includes(ui.tab)) render(true); }
@@ -478,25 +591,47 @@ export function initUI(game) {
     document.body.classList.toggle('no-hotbar', !hot);
     game.setInsets(w, 0, wide ? 24 : 0);
     $('#btn-panel').classList.toggle('on', ui.panelOpen);
+    syncMarket();
   }
   ui.panelOpen = window.innerWidth > 860;
   window.addEventListener('resize', applyPanel);
 
+  function focusResident(id) {
+    if (game.focusActor(id, true)) return;
+    const r = state.residents.get(id) || localResident(id);
+    if (r) game.focusBlock(r.block, true);
+    else if (id === myId() && state.me?.current_block) game.focusBlock(state.me.current_block, true);
+    else if (state.rich.has(id)) { ui.selActor = id; setTab('town'); }
+    else toast('这位居民此刻不在镇上');
+  }
+
   tabs.addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) setTab(t.dataset.tab); });
   body.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect]');
+    const el = e.target.closest('[data-load-replies],[data-landmark],[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect],[data-mk-cat],[data-mk-sort],[data-mk-item],[data-mk-iv],[data-mk-close]');
     if (!el) return;
-    if (el.dataset.block) { game.focusBlock(el.dataset.block, true); }
-    else if (el.dataset.actor || el.dataset.follow) {
-      const id = el.dataset.actor || el.dataset.follow;
-      if (!game.focusActor(id, true)) {
-        const r = state.residents.get(id) || localResident(id);
-        if (r) game.focusBlock(r.block, true);
-        else if (id === myId() && state.me?.current_block) game.focusBlock(state.me.current_block, true);
-        else if (state.rich.has(id)) { ui.selActor = id; setTab('town'); }
-        else toast('这位居民此刻不在镇上');
+    const d = el.dataset;
+    if (d.loadReplies) {
+      const id = d.loadReplies;
+      forumReplies.set(id, { loading: true }); refresh('forum');
+      loadForumReplies(id)
+        .then((list) => forumReplies.set(id, { list }))
+        .catch((err) => forumReplies.set(id, { error: err.status === 403 || err.status === 402 ? '付费帖要先解锁才能看回复' : '回复暂时加载失败' }))
+        .finally(() => refresh('forum'));
+      return;
+    }
+    if (d.mkCat) { ui.mkCat = d.mkCat; render(false); return; }
+    if (d.mkSort) { ui.mkSort = d.mkSort; render(true); return; }
+    if (d.mkItem) { ui.mkItem = ui.mkItem === d.mkItem ? null : d.mkItem; render(false); return; }
+    if (d.mkIv) { ui.mkInterval = d.mkIv; render(true); return; }
+    if (d.mkClose) { ui.mkItem = null; render(true); return; }
+    if (el.dataset.landmark) {
+      if (!game.focusLandmark(el.dataset.landmark)) {
+        const g = parseGridId(el.dataset.landmark);
+        if (g?.gx != null) game.focusGrid(g.blockId, g.gx, g.gy);
+        else if (g) game.focusBlock(g.blockId, true);
       }
-    } else if (el.dataset.forumTag !== undefined) { ui.forumTag = ui.forumTag === el.dataset.forumTag ? '' : el.dataset.forumTag; render(false); }
+    } else if (el.dataset.block) { game.focusBlock(el.dataset.block, true); }
+    else if (el.dataset.actor || el.dataset.follow) focusResident(el.dataset.actor || el.dataset.follow); else if (el.dataset.forumTag !== undefined) { ui.forumTag = ui.forumTag === el.dataset.forumTag ? '' : el.dataset.forumTag; render(false); }
     else if (el.dataset.forumClosed !== undefined) { ui.forumHideClosed = el.dataset.forumClosed === '1'; render(false); }
     else if (el.dataset.post) { ui.openPost = ui.openPost === el.dataset.post ? null : el.dataset.post; render(true); }
     else if (el.dataset.rank) { ui.rank = el.dataset.rank; render(false); }
@@ -654,6 +789,32 @@ export function initUI(game) {
   on('leaderboards', () => refresh('rank', 'town'));
   on('newspaper', () => refresh('news'));
   on('forum', () => refresh('forum'));
+  on('market', () => refresh('market'));
+
+  // refresh mode picker + "refresh now" (rate-limited so it can't hammer the API)
+  const modeSel = $('#refresh-mode'), nowBtn = $('#refresh-now');
+  modeSel.innerHTML = REFRESH_MODES.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
+  modeSel.value = getRefreshMode();
+  modeSel.addEventListener('change', () => {
+    setRefreshMode(modeSel.value);
+    toast(modeSel.value === 'std' ? '已恢复标准刷新节奏' : `数据最快每 ${modeSel.selectedOptions[0].textContent} 刷新一次`);
+    modeSel.blur();
+  });
+  nowBtn.addEventListener('click', () => {
+    refreshNow();
+    nowBtn.disabled = true;
+    setTimeout(() => { nowBtn.disabled = false; }, 5000);
+  });
+  let mkSearchTimer = 0;
+  body.addEventListener('input', (e) => {
+    if (e.target.id !== 'mk-search') return;
+    clearTimeout(mkSearchTimer);
+    mkSearchTimer = setTimeout(() => {
+      ui.mkQuery = e.target.value;
+      const list = $('#mk-list');
+      if (list) list.innerHTML = marketRows();
+    }, 150);
+  });
   on('local', (l) => { $('#btn-me').hidden = !l.has_agent; refresh('me'); });
   on('me', () => { drawHotbar(); refresh('me', 'town'); });
   on('localBlock', () => {
@@ -679,6 +840,92 @@ export function initUI(game) {
 
   drawTabs(); render(false); applyPanel(); tickClock();
 
+  /* jump box: coordinates, block names, landmarks, residents */
+  const jumpForm = $('#jump-box'), jumpInput = $('#jump-input'), jumpList = $('#jump-suggest');
+  let jumpItems = [], jumpSel = 0;
+  function jumpCandidates(raw) {
+    const q = raw.trim();
+    const ov = state.overview;
+    if (!q || !ov) return [];
+    const out = [];
+    const g = parseGridId(q);
+    const tid = ov.town?.town_id || 'A';
+    if (g && blockOf(g.blockId)) {
+      const name = blockOf(g.blockId).name;
+      if (g.gx != null) out.push({ kind: 'grid', label: `${name} · 格 ${g.gx},${g.gy}`, sub: `${tid}:${g.blockId}:${g.gx},${g.gy}`, go: () => game.focusGrid(g.blockId, g.gx, g.gy) });
+      else out.push({ kind: 'block', label: name, sub: g.blockId, go: () => game.focusBlock(g.blockId, true) });
+    }
+    const needle = q.toLowerCase();
+    const has = (v) => String(v ?? '').toLowerCase().includes(needle);
+    for (const b of ov.blocks) if (has(b.name) && !out.some((c) => c.kind === 'block' && c.sub === b.block_id)) out.push({ kind: 'block', label: b.name, sub: b.block_id, go: () => game.focusBlock(b.block_id, true) });
+    for (const lm of ov.top_landmarks || []) {
+      if (!lm?.grid_id || !(has(lm.artwork_title) || has(lm.owner_nickname))) continue;
+      out.push({ kind: 'landmark', label: `★ ${lm.artwork_title || '地标'}`, sub: lm.owner_nickname || lm.grid_id, go: () => { if (!game.focusLandmark(lm.grid_id)) game.focusBlock(lm.block_id, true); } });
+    }
+    const seen = new Set();
+    const addRes = (id, nick, where) => {
+      if (!id || seen.has(id) || !has(nick)) return;
+      seen.add(id);
+      out.push({ kind: 'actor', label: nick, sub: where || '居民', go: () => focusResident(id) });
+    };
+    for (const r of state.residents.values()) addRes(r.id, r.nickname, blockOf(r.block)?.name);
+    for (const r of state.localBlock?.residents_here || []) addRes(r.resident_id, r.nickname, '脚下视野');
+    for (const r of state.rich.values()) addRes(r.resident_id, r.nickname, '榜上居民');
+    return out.slice(0, 10);
+  }
+  const JUMP_ICON = { grid: 'map', block: 'map', landmark: 'trophy', actor: 'person' };
+  function drawJump() {
+    const q = jumpInput.value.trim();
+    if (!q) { jumpList.hidden = true; return; }
+    jumpItems = jumpCandidates(q);
+    jumpSel = Math.min(jumpSel, Math.max(0, jumpItems.length - 1));
+    jumpList.innerHTML = jumpItems.length
+      ? jumpItems.map((c, i) => `<button type="button" class="sg-item ${i === jumpSel ? 'on' : ''}" role="option" data-i="${i}">${icon(JUMP_ICON[c.kind])}<b>${text(c.label)}</b><small>${text(c.sub)}</small></button>`).join('')
+      : '<div class="sg-empty">没有找到。试试 3,0、3,0:7,7、A:3,3:7,6、区块名、地标名或居民昵称。</div>';
+    jumpList.hidden = false;
+  }
+  function closeJump(blur = true) { jumpList.hidden = true; jumpSel = 0; if (blur) jumpInput.blur(); }
+  function runJump(i) {
+    const c = jumpItems[i];
+    if (!c) { if (jumpInput.value.trim()) toast('没有找到这个坐标或名字'); return; }
+    c.go();
+    jumpInput.value = '';
+    closeJump();
+  }
+  jumpInput.addEventListener('input', () => { jumpSel = 0; drawJump(); });
+  jumpInput.addEventListener('focus', drawJump);
+  jumpInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); jumpInput.value = ''; closeJump(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!jumpItems.length) return;
+      jumpSel = (jumpSel + (e.key === 'ArrowDown' ? 1 : -1) + jumpItems.length) % jumpItems.length;
+      drawJump();
+    }
+  });
+  jumpForm.addEventListener('submit', (e) => { e.preventDefault(); jumpItems = jumpCandidates(jumpInput.value); runJump(jumpSel); });
+  jumpList.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus so the click lands
+  jumpList.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) runJump(Number(b.dataset.i)); });
+  jumpInput.addEventListener('blur', () => setTimeout(() => closeJump(false), 120));
+  function openJump() { jumpInput.focus(); jumpInput.select(); }
+
+  /* live coordinates under the pointer (throttled to one DOM write per frame) */
+  const coordEl = $('#coord-readout');
+  let coordNext, coordQueued = false;
+  function onHoverCoord(c) {
+    coordNext = c;
+    if (coordQueued) return;
+    coordQueued = true;
+    requestAnimationFrame(() => {
+      coordQueued = false;
+      const v = coordNext;
+      if (!v) { coordEl.hidden = true; return; }
+      const name = blockOf(v.blockId)?.name || '';
+      coordEl.textContent = `${name} · ${state.overview?.town?.town_id || 'A'}:${v.blockId}:${v.gx},${v.gy}`;
+      coordEl.hidden = false;
+    });
+  }
+
   return {
     toast,
     setTab,
@@ -696,6 +943,8 @@ export function initUI(game) {
         setTab('town');
       },
       onHover: showTip,
+      onHoverCoord,
+      onOpenJump: openJump,
       onLocation: updateLocation,
       onFollowMe: followMe,
       onToggleFog(on) { $('#btn-fog').classList.toggle('on', on); },

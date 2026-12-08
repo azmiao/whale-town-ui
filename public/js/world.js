@@ -46,6 +46,40 @@ export function gridDimOf(overview) {
   return m >= 1 ? m : GRID;
 }
 
+// Each block is further divided into an N×N grid of plots (`block_grid_dim`, 15 on the live town).
+export function blockGridDimOf(overview) {
+  const n = Number(overview?.town?.block_grid_dim);
+  return Number.isInteger(n) && n >= 1 && n <= 64 ? n : 10;
+}
+
+// "A:3,0:9,9" / "3,0:9,9" -> { town, blockId, gx, gy }; "3,0" -> { blockId } (no plot).
+export function parseGridId(str) {
+  const s = String(str ?? '').trim().replace(/[，]/g, ',').replace(/[：]/g, ':').replace(/\s+/g, '');
+  const m = /^(?:([A-Za-z]+):)?(\d{1,2}),(\d{1,2})(?::(\d{1,2}),(\d{1,2}))?$/.exec(s);
+  if (!m) return null;
+  const out = { town: m[1] ? m[1].toUpperCase() : null, blockId: `${Number(m[2])},${Number(m[3])}` };
+  if (m[4] != null) { out.gx = Number(m[4]); out.gy = Number(m[5]); }
+  return out;
+}
+
+// Centre of plot (gx, gy) inside a block, in world pixels.
+export function subGridToWorld(world, blockId, gx, gy, dim) {
+  const b = world?.blocks?.[blockId];
+  if (!b) return null;
+  const n = Math.max(1, dim || 10);
+  const cx = clamp(gx, 0, n - 1), cy = clamp(gy, 0, n - 1);
+  return { x: (b.tx0 + ((cx + 0.5) / n) * BW) * TILE, y: (b.ty0 + ((cy + 0.5) / n) * BH) * TILE, gx: cx, gy: cy, w: (BW / n) * TILE, h: (BH / n) * TILE };
+}
+
+export function subGridAtPixel(world, wx, wy, dim) {
+  const id = blockIdAtPixel(world, wx, wy);
+  if (!id) return null;
+  const b = world.blocks[id], n = Math.max(1, dim || 10);
+  const gx = clamp(Math.floor(((wx / TILE - b.tx0) / BW) * n), 0, n - 1);
+  const gy = clamp(Math.floor(((wy / TILE - b.ty0) / BH) * n), 0, n - 1);
+  return { blockId: id, gx, gy };
+}
+
 export function kindOf(block, grid = GRID) {
   const name = block.name || '';
   const outer = grid >= 5
@@ -99,7 +133,8 @@ export function worldSignature(overview) {
   const g = gridDimOf(overview);
   const b = overview.blocks.map((x) => `${x.block_id}:${x.name || ''}:${x.specialty || ''}:${Object.entries(x.buildings || {}).sort().map(([k, v]) => k[0] + k[1] + v).join('')}`).join('|');
   const r = overview.roads.map((x) => tollTier(x)).join('');
-  return `${g}:${b}#${r}`;
+  const lm = (overview.top_landmarks || []).map((x) => x?.grid_id || '').join(',');
+  return `${g}:${b}#${r}#${lm}`;
 }
 
 const BASE = {
@@ -113,7 +148,7 @@ const RING_LOTS = [
   [0, 3], [17, 3], [0, 9], [17, 9], [0, 0], [17, 0], [0, 12], [17, 12],
 ];
 const PORT_LOTS = [[6, 0], [3, 0], [0, 0], [0, 3], [3, 3], [6, 3], [0, 9], [3, 6], [0, 6], [6, 6]];
-const BUILD_ORDER = ['WORKSHOP', 'KITCHEN', 'TRADE_POST', 'WAREHOUSE', 'RELAY_BEACON'];
+const BUILD_ORDER = ['LANDMARK', 'WORKSHOP', 'KITCHEN', 'TRADE_POST', 'WAREHOUSE', 'RELAY_BEACON'];
 
 export function generateWorld(overview) {
   const grid = gridDimOf(overview);
@@ -300,20 +335,67 @@ export function generateWorld(overview) {
     return placed;
   };
 
-  const placeBuildings = (b, lots) => {
+  // Top landmarks (public, with their real plot) are drawn as close to that plot as the layout allows.
+  const gdim = blockGridDimOf(overview);
+  const topLm = new Map(); // block id -> [{ grid, tx, ty, placed }] in art-value order
+  for (const lm of overview.top_landmarks || []) {
+    const g = parseGridId(lm?.grid_id);
+    const bid = lm?.block_id || g?.blockId;
+    if (!bid || !blocks[bid] || !lm.grid_id) continue;
+    if (!topLm.has(bid)) topLm.set(bid, []);
+    // target in block-local tiles (centre of the plot); null when the id has no plot part
+    const t = g && g.gx != null ? [((g.gx + 0.5) / gdim) * BW, ((g.gy + 0.5) / gdim) * BH] : null;
+    topLm.get(bid).push({ grid: lm.grid_id, t, placed: false });
+  }
+  const dist2 = (t, cx, cy) => (t ? (cx - t[0]) ** 2 + (cy - t[1]) ** 2 : 0);
+
+  const placeBuildings = (b, lotsIn) => {
+    const lots = lotsIn.slice();
+    const tops = (topLm.get(b.id) || []).slice();
     const list = [];
     for (const type of BUILD_ORDER) for (let i = 0; i < (b.buildings[type] || 0); i++) list.push(type);
     for (const [type, n] of Object.entries(b.buildings)) if (!BUILD_ORDER.includes(type)) for (let i = 0; i < n; i++) list.push('WAREHOUSE');
     let used = 0;
     for (const type of list) {
+      const lm = type === 'LANDMARK' ? tops.shift() : null;
+      if (lm?.t) { // bring the free lot nearest to the landmark's real plot to the front
+        let best = -1, bd = Infinity;
+        for (let i = used; i < lots.length; i++) {
+          const [lx, ly] = lots[i];
+          if (!free(b.tx0 + lx, b.ty0 + ly + 1, 3, 2, true)) continue;
+          const d = dist2(lm.t, lx + 1.5, ly + 2);
+          if (d < bd) { bd = d; best = i; }
+        }
+        if (best > used) [lots[used], lots[best]] = [lots[best], lots[used]];
+      }
       while (used < lots.length && !free(b.tx0 + lots[used][0], b.ty0 + lots[used][1] + 1, 3, 2, true)) used++;
       if (used >= lots.length) { b.overflow++; continue; }
       const [lx, ly] = lots[used++];
       if (type === 'RELAY_BEACON') putL(b, type, 0, lx + 1, ly + 2, 1, 1, { building: type, poi: true });
       else if (type === 'TRADE_POST') putL(b, type, 0, lx, ly + 2, 3, 1, { building: type, poi: true });
-      else putL(b, type, 0, lx, ly + 1, 3, 2, { building: type, poi: true });
+      else {
+        putL(b, type, 0, lx, ly + 1, 3, 2, { building: type, poi: true, ...(lm ? { landmark: lm.grid } : {}) });
+        if (lm) lm.placed = true;
+      }
     }
     return lots.slice(used);
+  };
+
+  // Blocks whose layout has no building lots (orchards, forests…) still show their top landmarks.
+  const placeTopLandmarks = () => {
+    for (const [bid, list] of topLm) {
+      const b = blocks[bid];
+      for (const lm of list) {
+        if (lm.placed) continue;
+        let best = null, bd = Infinity;
+        for (let ly = 1; ly <= BH - 3; ly++) for (let lx = 1; lx <= BW - 4; lx++) {
+          if (!free(b.tx0 + lx, b.ty0 + ly, 3, 2, false)) continue;
+          const d = lm.t ? dist2(lm.t, lx + 1.5, ly + 1) : (lx - 8) ** 2 + (ly - 6) ** 2;
+          if (d < bd) { bd = d; best = [lx, ly]; }
+        }
+        if (best) { putL(b, 'LANDMARK', 0, best[0], best[1], 3, 2, { building: 'LANDMARK', poi: true, landmark: lm.grid }); lm.placed = true; }
+      }
+    }
   };
 
   const anyTree = (rand) => (rand() < 0.62 ? ['oak', Math.floor(rand() * 6)] : ['pine', Math.floor(rand() * 6)]);
@@ -465,6 +547,8 @@ export function generateWorld(overview) {
     if (free(gte.tx, gte.ty, 1, 1, false)) put(b, 'sign', 0, gte.tx, gte.ty, 1, 1, { gate: gte });
     gte.px = (gte.tx + 0.5) * TILE; gte.py = gte.ty * TILE - 6;
   }
+
+  placeTopLandmarks();
 
   /* ---- 5. walk grid + spots ------------------------------------------ */
   const walk = new Uint8Array(wt * ht);
