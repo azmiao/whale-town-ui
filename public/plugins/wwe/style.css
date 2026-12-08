@@ -1,5 +1,7 @@
 /* WWE plugin. Uses the core palette variables from css/ui.css. */
 .wwe-av { width: 32px; height: 32px; object-fit: cover; border: 2px solid var(--ink); flex-shrink: 0; background: #1e293b; }
+.rank > .wwe-av { width: 26px; height: 26px; }
+.plugin-view[data-plugin="wwe"] .subtab:disabled { opacity: .55; cursor: default; }
 .wwe-av-btn { position: relative; padding: 0; border: 0; background: transparent; flex-shrink: 0; display: block; cursor: pointer; }
 .wwe-av-btn .wwe-av { display: block; }
 .wwe-av-tip { position: absolute; left: 2px; right: 2px; bottom: 2px; background: rgba(59, 42, 30, .86); color: #fff3da; font-size: 9.5px; font-weight: 800; text-align: center; line-height: 1.35; }
