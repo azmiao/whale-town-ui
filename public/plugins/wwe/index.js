@@ -56,12 +56,20 @@ export default {
       live: null,
       dummies: { official: [], community: [] },
       mySubusers: [], // the local agent's pets from /local/subusers
+      localReady: false,
+      subusersLoaded: false,
       error: null,
       subView: 'me', // 'me' | 'season' | 'ladder'
       activeSeason: 's1',
       openTextReplay: null,
       lastAlertKey: null,
     };
+    const busy = new Set();
+    function runLocked(key, fn) {
+      if (busy.has(key)) return;
+      busy.add(key);
+      return Promise.resolve().then(fn).finally(() => busy.delete(key));
+    }
 
     // Images: https, the WWE backend's own origin, or a path on it. Anything else is dropped.
     function assetUrl(path) {
@@ -92,7 +100,12 @@ export default {
     }
     const failed = (what) => (err) => { api.log(what, err); api.ui.toast(`${what}失败：${err.message || 'WWE 服务暂时不可用'}`); };
 
-    const toolbar = api.ui.addToolbarButton({ label: 'WWE', title: '打开鲸鲸小镇 WWE 直播与回放', onClick: () => openTheater('s1_m7') });
+    function liveMatchId() {
+      const cm = S.live?.tournaments?.s2?.current_match;
+      return (cm?.match_id && (cm.phase === 'RING_WALK' || cm.phase === 'FIGHT_LIVE')) ? cm.match_id : 's1_m7';
+    }
+
+    const toolbar = api.ui.addToolbarButton({ label: 'WWE', title: '打开鲸鲸小镇 WWE 直播与回放', onClick: () => openTheater(liveMatchId()) });
 
     function openTheater(matchId = 's1_m7') {
       toolbar.setBadge(false);
@@ -109,20 +122,22 @@ export default {
     }
 
     function normalizeSubusers(subData) {
-      const raw = subData?.items || subData?.subusers || [];
+      const raw = Array.isArray(subData) ? subData : (subData?.items || subData?.subusers || []);
       if (!Array.isArray(raw) || !raw.length) return [];
+      const hpOf = (u) => Number(u.stats?.max_hp || u.max_hp || u.stats?.hp || u.hp || 0);
       // prefer the active squad, then the highest level
       const sorted = [...raw].sort((a, b) => {
         const sa = (a.in_squad || a.squad_slot != null || a.slot != null) ? 1 : 0;
         const sb = (b.in_squad || b.squad_slot != null || b.slot != null) ? 1 : 0;
         if (sa !== sb) return sb - sa;
-        return (b.level || 1) - (a.level || 1) || (b.max_hp || b.hp || 0) - (a.max_hp || a.hp || 0);
+        return (b.level || 1) - (a.level || 1) || hpOf(b) - hpOf(a);
       });
       return sorted.slice(0, 3).map((u) => {
         const st = u.stats || u;
+        const rawNick = String(u.nickname || u.name || u.species_name || u.species_code || '伙伴');
         return {
-          species_code: String(u.species_code || u.species || u.code || 'W01_WHALE').toUpperCase().replace(/[^A-Z0-9_]/g, ''),
-          nickname: String(u.nickname || u.name || u.species_name || u.species_code || '伙伴').split('·').pop(),
+          species_code: String(u.species_code || u.species || u.code || 'W01_WHALE').toUpperCase().replace(/[^A-Z0-9_]/g, '') || 'W01_WHALE',
+          nickname: rawNick.split('·').map((s) => s.trim()).filter(Boolean).pop() || '伙伴',
           level: Number(u.level || 1),
           stars: Number(u.star_level ?? u.stars ?? u.ascend_stars ?? 1),
           hp: Number(st.max_hp || st.hp || u.max_hp || u.hp || 350),
@@ -131,6 +146,13 @@ export default {
           spd: Number(st.spd || u.spd || 50),
         };
       });
+    }
+
+    function applySubusers(subs) {
+      if (subs == null) return false;
+      S.subusersLoaded = true;
+      S.mySubusers = normalizeSubusers(subs);
+      return true;
     }
 
     async function loadLive(checkAlert = true) {
@@ -142,8 +164,7 @@ export default {
         ]);
         S.live = live;
         if (dummies) S.dummies = dummies;
-        const mine = normalizeSubusers(subs);
-        if (mine.length) S.mySubusers = mine;
+        applySubusers(subs);
         S.error = null;
         const cm = live?.tournaments?.s2?.current_match;
         if (checkAlert && cm && (cm.phase === 'RING_WALK' || cm.phase === 'FIGHT_LIVE')) {
@@ -154,6 +175,7 @@ export default {
               badge: cm.phase === 'FIGHT_LIVE' ? 'LIVE · S赛八角笼开战' : 'RING WALK · 即将开打',
               title: `${cm.red_name} VS ${cm.blue_name}`,
               desc: cm.phase_label || '比赛已进入独占时段，要打开《大师决斗》直播观战吗？',
+              matchId: cm.match_id || 's1_m7',
             });
           }
         }
@@ -170,8 +192,8 @@ export default {
       const me = api.state.me;
       const fighters = S.live?.fighters || [];
       if (!me?.resident_id) {
-        // a local agent exists but /local/me hasn't arrived yet
-        const loading = !api.env.disableLocal && !!api.state.local?.has_agent;
+        // wait for /local/status (and /local/me when an agent exists) before showing guest mode
+        const loading = !api.env.disableLocal && (!S.localReady || !!api.state.local?.has_agent);
         return { loading, bound: false, hasUnits: false, units: [], resident_id: '', nickname: '游客观战模式', elo: 1400 };
       }
       const matched = fighters.find((f) => f.resident_id === me.resident_id);
@@ -182,7 +204,7 @@ export default {
         bound: true,
         hasUnits: units.length > 0,
         hasCustomAvatar: !!custom,
-        source: S.mySubusers.length ? '直读《我的》真实宠物' : (matched?.squad_units?.length ? '已同步本号阵容' : '等待解锁伙伴'),
+        source: S.mySubusers.length ? '直读《我的》真实宠物' : (matched?.squad_units?.length ? '已同步本号阵容' : (S.subusersLoaded ? '等待解锁伙伴' : '正在同步伙伴…')),
         resident_id: me.resident_id,
         nickname: matched?.nickname || me.nickname || me.resident_id,
         avatar: custom || api.html.portraitURL(me.resident_id, me.model_name),
@@ -193,10 +215,11 @@ export default {
         units,
       };
     }
+    const betNick = (meF) => (meF.bound ? meF.nickname : '广场观众');
 
     function uploadAvatar() {
       const meF = myFighter();
-      if (!meF.bound) return;
+      if (!meF.bound || busy.has('upload-avatar')) return;
       const inp = document.createElement('input');
       inp.type = 'file';
       inp.accept = 'image/png,image/jpeg,image/webp';
@@ -204,13 +227,17 @@ export default {
         const file = inp.files && inp.files[0];
         if (!file) return;
         if (file.size > MAX_AVATAR_BYTES) { api.ui.toast('立绘图片请小于 2MB'); return; }
+        if (busy.has('upload-avatar')) return;
+        busy.add('upload-avatar');
         const reader = new FileReader();
+        reader.onerror = () => { busy.delete('upload-avatar'); api.ui.toast('读取立绘图片失败'); };
         reader.onload = () => {
           postJSON('/api/v1/assets/upload', { resident_id: meF.resident_id, nickname: meF.nickname, data_base64: reader.result })
-            .then((res) => { if (res.avatar_url) { api.ui.toast('立绘已上传'); reload(); } })
-            .catch(failed('上传立绘'));
+            .then((res) => { if (res.avatar_url) { api.ui.toast('立绘已上传'); return reload(); } })
+            .catch(failed('上传立绘'))
+            .finally(() => busy.delete('upload-avatar'));
         };
-        reader.readAsDataURL(file);
+        try { reader.readAsDataURL(file); } catch { busy.delete('upload-avatar'); api.ui.toast('读取立绘图片失败'); }
       };
       inp.click();
     }
@@ -220,52 +247,67 @@ export default {
     api.ui.onAction('sub', (d) => { S.subView = d.view; api.ui.requestRender(); });
     api.ui.onAction('bracket', (d) => { S.activeSeason = d.season === 's2' ? 's2' : 's1'; S.openTextReplay = null; api.ui.requestRender(); });
     api.ui.onAction('text-replay', (d) => { S.openTextReplay = S.openTextReplay === d.match ? null : d.match; api.ui.requestRender(); });
-    api.ui.onAction('open', (d) => openTheater(d.match || 's1_m7'));
+    api.ui.onAction('open', (d) => openTheater(d.match || liveMatchId()));
     api.ui.onAction('refresh', reload);
     api.ui.onAction('upload-avatar', uploadAvatar);
     api.ui.onAction('quick-reg', (d) => {
       const meF = myFighter();
-      if (!meF.bound) return;
-      postJSON(`/api/v1/tournaments/${encodeURIComponent(d.season)}/quick-register`, {
+      if (!meF.bound || !meF.hasUnits) return;
+      return runLocked('quick-reg', () => postJSON(`/api/v1/tournaments/${encodeURIComponent(d.season)}/quick-register`, {
         resident_id: meF.resident_id,
         nickname: meF.nickname,
         avatar_url: meF.rawAvatar || '',
         squad: meF.squad,
         units: meF.units,
         manifesto: meF.quote || '八角笼凭本事见！',
-      }).then(reload, failed('报名'));
+      }).then(() => { api.ui.toast('已报名 S2'); return reload(); }, failed('报名')));
     });
     api.ui.onAction('quick-bet', (d) => {
       if (!allowBetting) return; // betting stays off unless the site owner opts in
       const meF = myFighter();
-      postJSON(`/api/v1/tournaments/${encodeURIComponent(d.season)}/quick-bet`, { side: d.side === 'HOST' ? 'HOST' : 'CHALLENGER', nickname: meF.bound ? meF.nickname : '广场观众' })
-        .then(reload, failed('下注'));
+      return runLocked('quick-bet', () => postJSON(`/api/v1/tournaments/${encodeURIComponent(d.season)}/quick-bet`, {
+        side: d.side === 'HOST' ? 'HOST' : 'CHALLENGER',
+        nickname: betNick(meF),
+      }).then(() => { api.ui.toast('已下注'); return reload(); }, failed('下注')));
     });
     api.ui.onAction('join-mm', () => {
       const meF = myFighter();
       if (!meF.bound || !meF.hasUnits) return;
-      postJSON('/api/v1/matchmaking/join', { resident_id: meF.resident_id, nickname: meF.nickname, squad: meF.squad, elo: meF.elo })
-        .then((r) => {
-          if (r.status === 'MATCHED' && r.pair) {
-            alertMatch({ badge: '匹配成功 · 速赴 (3,3)', title: `${r.pair.red_name} VS ${r.pair.blue_name}`, desc: '在线匹配成功！请前往 (3,3) 八角笼互发 0 赌注战书，或直接打开观战室。' });
-          }
-          reload();
-        }, failed('加入匹配'));
+      return runLocked('mm', () => postJSON('/api/v1/matchmaking/join', {
+        resident_id: meF.resident_id,
+        nickname: meF.nickname,
+        squad: meF.squad,
+        elo: meF.elo,
+      }).then((r) => {
+        if (r.status === 'MATCHED' && r.pair) {
+          api.ui.notify({
+            badge: '匹配成功 · 速赴 (3,3)',
+            title: `${r.pair.red_name} VS ${r.pair.blue_name}`,
+            desc: '在线匹配成功！请前往 (3,3) 八角笼互发 0 赌注战书，或直接打开观战室。',
+            actions: [
+              { label: '前往 (3,3) 八角笼', primary: true, onClick: () => api.map.focusBlock('3,3') },
+              { label: '打开观战', onClick: () => openTheater(liveMatchId()) },
+            ],
+          });
+        } else {
+          api.ui.toast('已加入 (3,3) 在线匹配');
+        }
+        return reload();
+      }, failed('加入匹配')));
     });
-    api.ui.onAction('leave-mm', (d) => {
-      postJSON('/api/v1/matchmaking/leave', { resident_id: d.rid }).then(reload, failed('退出匹配'));
-    });
+    api.ui.onAction('leave-mm', (d) => runLocked('mm', () => postJSON('/api/v1/matchmaking/leave', { resident_id: d.rid })
+      .then(() => { api.ui.toast('已取消排队'); return reload(); }, failed('退出匹配'))));
     api.ui.onAction('sim-dummy', (d) => {
       const meF = myFighter();
       if (!meF.bound || !meF.hasUnits) return;
-      postJSON('/api/v1/phantom/challenge', {
+      return runLocked('sim-dummy', () => postJSON('/api/v1/phantom/challenge', {
         phantom_id: d.phantom,
         resident_id: meF.resident_id,
         nickname: meF.nickname,
         avatar_url: meF.rawAvatar || '/assets/fighter_shuoyue.png',
         quote: meF.quote || '拳馆留影试炼，请赐教！',
         units: meF.units,
-      }).then((r) => { if (r.status === 'OK') { reload(); openTheater(r.match_id); } }, failed('挑战留影'));
+      }).then((r) => { if (r.status === 'OK') { openTheater(r.match_id); return reload(); } }, failed('挑战留影')));
     });
 
     /* ------------------------------------------------------------- views */
@@ -305,8 +347,10 @@ export default {
           ? `导播脚本全自动 10m/场错峰 · 已报名 <b>${s2Regs.length}</b> 位`
           : 'S1 共 7 场官方实盘已完结（仅回放当前这一届 S 赛）'}</div>
         <div class="row" style="flex-wrap:wrap;gap:5px">
-          ${alreadyReg ? '<span class="chip paid">已报名下届 S2 ✓</span>' : (meF.bound ? '<button class="subtab on" data-pa="quick-reg" data-season="s2">本号一键报名 S2</button>' : '')}
-          <button class="subtab" data-pa="open" data-match="s1_m7">打开观战</button>
+          ${alreadyReg ? '<span class="chip paid">已报名下届 S2 ✓</span>'
+            : (meF.bound ? `<button class="subtab on" data-pa="quick-reg" data-season="s2" ${meF.hasUnits ? '' : 'disabled'} title="${meF.hasUnits ? '' : (S.subusersLoaded ? '需先解锁至少 1 只远洋伙伴' : '正在同步伙伴阵容…')}">本号一键报名 S2</button>` : '')}
+          <button class="subtab" data-pa="open" data-match="${h(isS2 ? liveMatchId() : 's1_m7')}">打开观战</button>
+          ${!alreadyReg && meF.bound && !meF.hasUnits ? `<span class="meta muted" style="font-size:11px">${S.subusersLoaded ? '需先解锁伙伴才可报名' : '正在同步伙伴…'}</span>` : ''}
         </div>
       </div>`;
 
@@ -314,13 +358,15 @@ export default {
         const bets = cur.bets || { pool_coins: 0, host: [], challenger: [] };
         const nH = (bets.host || []).length, nC = (bets.challenger || []).length;
         const tot = Math.max(1, nH + nC), voted = nH + nC > 0;
-        const chalPct = voted ? Math.round((nC / tot) * 100) : 50;
-        const mySide = meF.nickname ? ((bets.challenger || []).includes(meF.nickname) ? 'CHALLENGER' : ((bets.host || []).includes(meF.nickname) ? 'HOST' : '')) : '';
+        const chalPct = !voted ? 50 : (!nC ? 0 : (!nH ? 100 : Math.max(1, Math.min(99, Math.round((nC / tot) * 100)))));
+        const hostPct = 100 - chalPct;
+        const nick = betNick(meF);
+        const mySide = (bets.challenger || []).includes(nick) ? 'CHALLENGER' : ((bets.host || []).includes(nick) ? 'HOST' : '');
         html += `<h2 class="sec">本季实时盘口 <small>彩池 ${h(bets.pool_coins)}c</small></h2>
         <div class="card">
           <div class="wwe-odds-bar num">
-            <div class="wwe-odds-r" style="width:${chalPct}%">${voted ? `挑战 ${nC}票 (${nC ? (tot / nC).toFixed(2) : '2.00'}x)` : '挑战方 待开押'}</div>
-            <div class="wwe-odds-b" style="width:${100 - chalPct}%">${voted ? `卫冕 ${nH}票 (${nH ? (tot / nH).toFixed(2) : '2.00'}x)` : '卫冕方 待开押'}</div>
+            ${chalPct ? `<div class="wwe-odds-r" style="width:${chalPct}%">${voted ? `挑战 ${nC}票 (${(tot / nC).toFixed(2)}x)` : '挑战方 待开押'}</div>` : ''}
+            ${hostPct ? `<div class="wwe-odds-b" style="width:${hostPct}%">${voted ? `卫冕 ${nH}票 (${(tot / nH).toFixed(2)}x)` : '卫冕方 待开押'}</div>` : ''}
           </div>
           ${isS2 ? `<div class="row" style="justify-content:space-between;margin-top:6px;gap:6px">
             <span class="meta muted" style="font-size:11px">${mySide ? `已押：<b>${mySide === 'CHALLENGER' ? '挑战方' : '卫冕方'}</b>` : '免费吃瓜池（0 本金）'}</span>
@@ -358,8 +404,8 @@ export default {
           </div>
           <div class="meta" style="font-size:12px;margin-bottom:5px"><b>${h(m.red)}</b> vs <b>${h(m.blue)}</b> · 胜：<b style="color:var(--good)">${h(m.winner)}</b></div>
           <div class="row" style="gap:5px;flex-wrap:wrap">
-            <button class="subtab ${open ? 'on' : ''}" data-pa="text-replay" data-match="${h(m.match_id)}">${open ? '收起文字转播' : '文字转播'}</button>
-            <button class="subtab on" data-pa="open" data-match="${h(DUEL_ID_MAP[m.match_id] || 's1_m7')}">观战回放</button>
+            ${ticks.length ? `<button class="subtab ${open ? 'on' : ''}" data-pa="text-replay" data-match="${h(m.match_id)}">${open ? '收起文字转播' : '文字转播'}</button>` : ''}
+            <button class="subtab on" data-pa="open" data-match="${h(DUEL_ID_MAP[m.match_id] || m.match_id || 's1_m7')}">观战回放</button>
           </div>
           ${open && ticks.length ? `<div class="wwe-text-log">${ticks.map((tk) => `<div class="wwe-tl-row ${tk.hl ? 'hl' : ''}"><span class="num">${h(tk.t)}</span><span>${h(tk.text)}</span></div>`).join('')}</div>` : ''}
         </div>`;
@@ -407,7 +453,7 @@ export default {
           ${meF.hasUnits ? `<div class="row" style="gap:5px;flex-wrap:wrap;margin-bottom:7px">${meF.units.map((u) => `<span class="chip" style="gap:4px;padding:2px 6px">
               <img src="${h(assetUrl(`/assets/pets/${u.species_code}.jpg`))}" class="wwe-pet" alt="">
               <b>${h(u.nickname || u.species_code)}</b> Lv.${h(u.level)} (${h(u.hp)}/${h(u.atk)})</span>`).join('')}</div>`
-            : '<div class="meta muted" style="font-size:11.5px;margin-bottom:7px">当前角色还没有远洋伙伴，解锁宠物后会自动同步出战。</div>'}
+            : `<div class="meta muted" style="font-size:11.5px;margin-bottom:7px">${S.subusersLoaded ? '当前角色还没有远洋伙伴，解锁宠物后会自动同步出战。' : '正在同步远洋伙伴…'}</div>`}
           <div class="row" style="justify-content:space-between;gap:6px">
             <span class="meta muted" style="font-size:11px">当前在线排队：<b>${queue.length}</b> 人</span>
             ${queued ? `<button class="subtab" data-pa="leave-mm" data-rid="${h(meF.resident_id)}">取消排队</button>`
@@ -451,9 +497,18 @@ export default {
     api.ui.addStylesheet('./style.css');
     api.ui.addRankTab({ id: 'wwe_arena', label: 'WWE拳王', render: renderPanel });
     api.on('me', () => api.ui.requestRender());
-    api.on('local', () => api.ui.requestRender());
+    api.on('local', (l) => {
+      S.localReady = true;
+      api.ui.requestRender();
+      if (l?.has_agent && !S.subusersLoaded) {
+        api.local.get('subusers').catch(() => null).then((subs) => {
+          if (applySubusers(subs)) api.ui.requestRender();
+        });
+      }
+    });
     api.poll(() => loadLive(true), POLL_MS);
     setInterval(() => {
+      if (document.hidden) return;
       const cd = document.getElementById('wwe-s2-cd');
       if (cd?.dataset.targetTs) cd.textContent = fmtCountdown(Number(cd.dataset.targetTs));
     }, 1000);
