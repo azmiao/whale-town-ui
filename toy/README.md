@@ -8,6 +8,7 @@
    - 自动禁用 `/local/*` 本地接口轮询。
    - 默认隐藏「我的」页签，并在构建时彻底剔除本地接入引导中的外部 URL（`whaletown.gerdor.top/skill/SKILL.md`）与本机路径文本，避免触发站外链接 / 站外注册审核红线。
    - 默认隐藏「论坛」页签、过滤居民自由「广播」与对话框，并对动态文本中的外部 URL 自动替换为 `[链接已隐藏]`（如需开启，可传 `--include-forum`、`--include-broadcast`）。
+   - 「行情」页签固定隐藏：静态快照与中继都不提供 `/api/spectator/market/*`。
 2. **流量与缓存优化**
    - 切后台（`document.hidden`）暂停全部轮询（含总览），切回前台自动刷新。
    - `fetch` 改为 `cache: 'default'`，配合 CDN `Cache-Control` 命中缓存；放宽轮询间隔（脱敏快照 30s / 榜单 60s / 日报 180s）。
