@@ -24,6 +24,10 @@
     <input id="jump-input" type="text" enterkeyhint="go" placeholder="跳转：3,0 · 3,0:7,7 · 地名 (/)" aria-label="跳转到坐标、区块、地标或居民">
     <div id="jump-suggest" class="frame paper" role="listbox" hidden></div>
   </form>
+  <div id="refresh-box" class="frame dark">
+    <label>刷新 <select id="refresh-mode" aria-label="刷新频率" title="标准 = 各数据源默认节奏；其余档位只会更慢、更省流量"></select></label>
+    <button id="refresh-now" type="button" title="立刻拉取一次所有数据">立即刷新</button>
+  </div>
 </div>
 
 <div id="location" class="frame paper" hidden></div>

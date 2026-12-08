@@ -199,20 +199,58 @@ function setOnline(v) {
   emit('online', v);
 }
 
-function loop(fn, everyMs, { critical = false } = {}) {
-  let failures = 0;
+// Refresh modes only ever slow polling down: 'std' keeps each feed's own pace,
+// the others set a minimum interval (seconds) for every network poll.
+export const REFRESH_MODES = [['std', '标准'], ['30', '30秒'], ['60', '1分钟'], ['300', '5分钟']];
+const REFRESH_KEY = 'whaleTown.refreshMode';
+let refreshMode = 'std';
+try { const saved = localStorage.getItem(REFRESH_KEY); if (REFRESH_MODES.some(([id]) => id === saved)) refreshMode = saved; } catch { /* storage blocked */ }
+const refreshFloor = () => (refreshMode === 'std' ? 0 : Number(refreshMode) * 1000);
+export const getRefreshMode = () => refreshMode;
+
+const loops = new Set();
+function loop(fn, everyMs, { critical = false, slowable = true } = {}) {
+  let failures = 0, timer = 0, busy = false, stopped = false;
+  const delay = () => {
+    const base = typeof everyMs === 'function' ? everyMs() : everyMs;
+    return slowable ? Math.max(base, refreshFloor()) : base;
+  };
+  const schedule = (ms) => { clearTimeout(timer); if (!stopped) timer = setTimeout(tick, ms); };
   const tick = async () => {
-    const delay = typeof everyMs === 'function' ? everyMs() : everyMs;
-    if (document.hidden && (CONFIG.pauseWhenHidden || !critical)) { setTimeout(tick, delay); return; }
+    if (stopped || busy) return;
+    if (document.hidden && (CONFIG.pauseWhenHidden || !critical)) { schedule(delay()); return; }
+    busy = true;
     try { await fn(); failures = 0; } catch (err) {
       failures++;
       if (critical && failures >= 2) setOnline(false);
       if (failures <= 2) console.warn('[store]', err.message);
     }
-    const nextDelay = typeof everyMs === 'function' ? everyMs() : everyMs;
-    setTimeout(tick, nextDelay * Math.min(4, 1 + failures));
+    busy = false;
+    schedule(delay() * Math.min(4, 1 + failures));
   };
+  const entry = {
+    now() { if (!busy && !stopped) { clearTimeout(timer); failures = 0; tick(); } },
+    reschedule() { if (!busy && !stopped) schedule(delay()); },
+    stop() { stopped = true; clearTimeout(timer); loops.delete(entry); },
+  };
+  loops.add(entry);
   tick();
+  return () => entry.stop();
+}
+
+export function setRefreshMode(mode) {
+  if (!REFRESH_MODES.some(([id]) => id === mode) || mode === refreshMode) return;
+  const faster = refreshFloor() > (mode === 'std' ? 0 : Number(mode) * 1000);
+  refreshMode = mode;
+  try { localStorage.setItem(REFRESH_KEY, mode); } catch { /* storage blocked */ }
+  // switching to a faster mode shouldn't wait out the old (long) timer
+  for (const l of loops) (faster ? l.now() : l.reschedule());
+  emit('refreshMode', mode);
+}
+
+// Polls every feed right away (the UI rate-limits the button).
+export function refreshNow() {
+  for (const l of loops) l.now();
 }
 
 let marketActive = false;
@@ -249,8 +287,12 @@ export async function loadKline(code, tier, interval) {
   return data;
 }
 
+// Map events (moves, builds) ask for a quick overview refresh. Back-to-back requests are
+// merged, and slower refresh modes skip them; the regular poll picks the change up.
+let soonTimer = 0;
 export async function refreshOverviewSoon(delay = 1500) {
-  setTimeout(() => pollOverview().catch(() => {}), delay);
+  if (refreshMode !== 'std' || soonTimer) return;
+  soonTimer = setTimeout(() => { soonTimer = 0; pollOverview().catch(() => {}); }, delay);
 }
 
 let visibilityBound = false;
@@ -299,6 +341,6 @@ export async function start() {
     loop(pollLocal, 5000);
     loop(pollLocalBlock, 8000);
     loop(pollOrders, 30000);
-    loop(pollJournal, 3000);
+    loop(pollJournal, 3000, { slowable: false }); // local file, no network
   }
 }

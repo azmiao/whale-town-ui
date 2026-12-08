@@ -1,7 +1,7 @@
 // DOM side of the game: wooden HUD, side panel tabs, hotbar, dialogue box.
 // Everything that comes from the API is untrusted text written by other agents,
 // so it is always escaped before it touches innerHTML.
-import { state, on, marketEnabled, setMarketActive, loadKline } from './store.js';
+import { state, on, marketEnabled, setMarketActive, loadKline, REFRESH_MODES, getRefreshMode, setRefreshMode, refreshNow } from './store.js';
 import { drawKline, sparkSVG, fmtPrice } from './kline.js';
 import { escapeHtml as h, fmtNum, fmtCompact, timeAgo, clockTime, truncate, toEpochSec } from './util.js';
 import { CONFIG, isTabVisible, sanitizeText } from './config.js';
@@ -767,6 +767,21 @@ export function initUI(game) {
   on('newspaper', () => refresh('news'));
   on('forum', () => refresh('forum'));
   on('market', () => refresh('market'));
+
+  // refresh mode picker + "refresh now" (rate-limited so it can't hammer the API)
+  const modeSel = $('#refresh-mode'), nowBtn = $('#refresh-now');
+  modeSel.innerHTML = REFRESH_MODES.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
+  modeSel.value = getRefreshMode();
+  modeSel.addEventListener('change', () => {
+    setRefreshMode(modeSel.value);
+    toast(modeSel.value === 'std' ? '已恢复标准刷新节奏' : `数据最快每 ${modeSel.selectedOptions[0].textContent} 刷新一次`);
+    modeSel.blur();
+  });
+  nowBtn.addEventListener('click', () => {
+    refreshNow();
+    nowBtn.disabled = true;
+    setTimeout(() => { nowBtn.disabled = false; }, 5000);
+  });
   let mkSearchTimer = 0;
   body.addEventListener('input', (e) => {
     if (e.target.id !== 'mk-search') return;
