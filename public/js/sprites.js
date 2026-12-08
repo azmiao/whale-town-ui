@@ -386,6 +386,25 @@ const BUILDERS = {
       return {};
     }, { meta: { blink: { x: 11, y: 3 } } });
   },
+  LANDMARK() {
+    // A carved stone stele on a stepped plinth: gilded cap, glowing inscription, two lanterns.
+    return spr(46, 56, (g) => {
+      R(g, P.stoneD, 3, 48, 40, 6); R(g, P.stone, 3, 48, 40, 4); R(g, P.stoneL, 3, 48, 40, 1);
+      R(g, P.stoneD, 8, 43, 30, 5); R(g, P.stone, 8, 43, 30, 3); R(g, P.stoneL, 8, 43, 30, 1);
+      R(g, P.stoneD, 13, 13, 20, 30); R(g, '#e6e0d4', 13, 13, 18, 30); R(g, P.white, 14, 14, 1, 28);
+      R(g, P.goldD, 11, 10, 24, 4); R(g, P.gold, 11, 10, 24, 2);
+      R(g, P.goldD, 14, 7, 18, 3); R(g, P.gold, 14, 7, 18, 1);
+      R(g, P.goldD, 18, 4, 10, 3); R(g, P.goldL, 18, 4, 10, 1); R(g, P.goldL, 22, 1, 2, 3);
+      R(g, P.ink2, 16, 18, 14, 21); R(g, '#34507a', 17, 19, 12, 19);
+      const lights = [];
+      for (let y = 22; y < 36; y += 3) { R(g, P.goldL, 19, y, 8, 1); lights.push({ x: 19, y, w: 8, h: 1, c: '#bfe0ff' }); }
+      for (const x of [4, 39]) {
+        R(g, P.woodDD, x + 1, 35, 1, 9); R(g, P.ink2, x, 30, 3, 5); R(g, P.goldL, x + 1, 31, 1, 3);
+        lights.push({ x: x + 1, y: 31, w: 1, h: 3, c: '#ffe89c' });
+      }
+      return { lights, glow: { x: 23, y: 26, r: 30, c: '190,215,255' } };
+    });
+  },
   stall(variant = 0) {
     const cols = [P.roofRed, P.roofBlue, P.roofGreen, P.gold, P.roofPurple];
     return spr(34, 34, (g) => {

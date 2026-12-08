@@ -1,8 +1,8 @@
 // The living map: camera, input, actors, event animations and rendering.
 import { state, refreshOverviewSoon } from './store.js';
-import { clamp, hashStr, truncate } from './util.js';
+import { clamp, hashStr, truncate, fmtNum } from './util.js';
 import { CONFIG, sanitizeText } from './config.js';
-import { generateWorld, bakeTerrain, worldSignature, roadTier, tollTier, blockIdAtPixel, nearestWalkable, TILE, BW, BH, WORLD_W, WORLD_H } from './world.js';
+import { generateWorld, bakeTerrain, worldSignature, roadTier, tollTier, blockIdAtPixel, nearestWalkable, subGridToWorld, subGridAtPixel, blockGridDimOf, TILE, BW, BH, WORLD_W, WORLD_H } from './world.js';
 import { Actor, Effects } from './actors.js';
 import { sprite, makeCanvas, iconCanvas, whaleSprite, cropSprite, bedSprite, CROP_CODES } from './sprites.js';
 import { eventPeople, eventRoad, transferSummary } from './events.js';
@@ -15,7 +15,9 @@ const AMBIENT_HIGH_CAP = { plaza: 16, market: 12, port: 12 };
 const TOLL_COL = ['#4f9a43', '#d99a2b', '#c8473a'];
 const TOLL_PILL = ['畅', '忙', '堵'];
 const TOLL_LABEL = ['畅通', '繁忙', '拥堵'];
-const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊', KITCHEN: '烹饪厨房' };
+const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊', KITCHEN: '烹饪厨房', LANDMARK: '地标' };
+const BEACON_MS = 6000;
+const landmarkInfo = (gridId) => (state.overview?.top_landmarks || []).find((l) => l?.grid_id === gridId) || null;
 const FONT = '"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif';
 
 function makeMistSprites() {
@@ -174,6 +176,35 @@ export class Game {
     this.hooks.onSelectBlock?.(id);
   }
 
+  // Centre on a world point at street zoom and mark it with a short pulsing beacon.
+  focusPoint(x, y, { beacon = true } = {}) {
+    if (!this.world) return;
+    this.follow = null;
+    this.tgt.x = x; this.tgt.y = y;
+    const street = this.levels[Math.min(3, this.levels.length - 1)];
+    if (this.tgt.zoom < street) this.tgt.zoom = street;
+    this.clampTarget();
+    this.beacon = beacon ? { x, y, t0: performance.now() } : null;
+    const bid = blockIdAtPixel(this.world, x, y);
+    if (bid) { this.selectedBlock = bid; this.hooks.onSelectBlock?.(bid); }
+  }
+
+  // Plot (gx, gy) of a block, as in grid ids like "A:3,0:9,9".
+  focusGrid(blockId, gx, gy) {
+    const p = subGridToWorld(this.world, blockId, gx, gy, blockGridDimOf(state.overview));
+    if (!p) return false;
+    this.focusPoint(p.x, p.y);
+    return true;
+  }
+
+  // A top landmark as drawn on the map (its sprite sits near, not exactly on, its real plot).
+  focusLandmark(gridId) {
+    const o = this.landmarks?.find((x) => x.landmark === gridId);
+    if (!o) return false;
+    this.focusPoint(o.x, o.y - 6);
+    return true;
+  }
+
   localRoadFor(a, b) {
     const lb = state.localBlock;
     if (!lb || !Array.isArray(lb.adjacent_roads)) return null;
@@ -244,7 +275,7 @@ export class Game {
     };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
-    c.addEventListener('pointerleave', () => { this.hoverActor = null; this.hooks.onHover?.(null); });
+    c.addEventListener('pointerleave', () => { this.hoverActor = null; this.hooks.onHover?.(null); this.hooks.onHoverCoord?.(null); });
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
       const rect = c.getBoundingClientRect();
@@ -262,7 +293,7 @@ export class Game {
       if (id) this.focusBlock(id, true);
     });
     window.addEventListener('keydown', (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.ctrlKey) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement || e.metaKey || e.ctrlKey) return;
       const pan = 70 / this.cam.zoom;
       const k = e.key.toLowerCase();
       if (k === 'arrowleft' || k === 'a') { this.follow = null; this.tgt.x -= pan; }
@@ -274,7 +305,8 @@ export class Game {
       else if (k === '0' || k === 'f') this.fit();
       else if (k === 'm') this.hooks.onFollowMe?.();
       else if (k === 'g' && state.redacted) { this.fogEnabled = !this.fogEnabled; this.hooks.onToggleFog?.(this.fogEnabled); }
-      else if (k === 'escape') { this.selectedActor = null; this.follow = null; this.selectedBlock = null; this.hooks.onSelectBlock?.(null); }
+      else if (k === '/') this.hooks.onOpenJump?.();
+      else if (k === 'escape') { this.selectedActor = null; this.follow = null; this.selectedBlock = null; this.beacon = null; this.hooks.onSelectBlock?.(null); }
       else return;
       this.clampTarget();
       e.preventDefault();
@@ -317,6 +349,10 @@ export class Game {
   }
 
   onHover(sx, sy, clientX, clientY) {
+    if (this.world && this.hooks.onHoverCoord) {
+      const [wx, wy] = this.screenToWorld(sx, sy);
+      this.hooks.onHoverCoord(subGridAtPixel(this.world, wx, wy, blockGridDimOf(state.overview)));
+    }
     const a = this.pickActor(sx, sy);
     this.hoverActor = a ? a.id : null;
     let tip = null;
@@ -351,7 +387,13 @@ export class Game {
         tip = { title: p.anon ? '农田' : `${p.name}${p.tier ? `（${p.tier}）` : ''}`, sub: `${p.owner ? p.owner + ' 种植 · ' : ''}${when}${p.publicLand ? ' · 无主公地' : ''}`, kind: 'plot' };
       } else if (t?.object) {
         const o = t.object;
-        tip = { title: o.building ? BUILDING_NAME[o.building] || o.building : o.label, sub: this.world.blocks[o.bid]?.name || '', kind: 'object' };
+        const lm = o.landmark ? landmarkInfo(o.landmark) : null;
+        if (lm) {
+          const bits = [lm.owner_nickname, lm.display_art_value != null ? `艺术值 ${fmtNum(lm.display_art_value)}` : '', this.world.blocks[o.bid]?.name, lm.notice ? truncate(lm.notice, 28) : ''];
+          tip = { title: `★ ${lm.artwork_title || '地标'}`, sub: bits.filter(Boolean).join(' · '), kind: 'object' };
+        } else {
+          tip = { title: o.building ? BUILDING_NAME[o.building] || o.building : o.label, sub: this.world.blocks[o.bid]?.name || '', kind: 'object' };
+        }
       }
     }
     this.canvas.style.cursor = a ? 'pointer' : '';
@@ -384,6 +426,7 @@ export class Game {
       if (this.worldW !== prevW || this.worldH !== prevH) { this.computeLevels(); this.fit(true); }
       this.smokers = this.world.objects.filter((o) => o.spr.smoke);
       this.glowers = this.world.objects.filter((o) => o.spr.glow || o.spr.lights || o.spr.beacon);
+      this.landmarks = this.world.objects.filter((o) => o.landmark);
       this.adj = new Map();
       for (const r of overview.roads) {
         if (!this.adj.has(r.block_a)) this.adj.set(r.block_a, []);
@@ -1249,6 +1292,37 @@ export class Game {
         const [sx, sy] = this.worldToScreen(m.x, m.y);
         if (sx < -80 || sy < -40 || sx > this.cssW + 80 || sy > this.cssH + 40) continue;
         this.plate(ctx, sx, sy + 9 + zoom * 1.5, `商·${truncate(m.data.merchant_name, 8)}`, { size: 11, bg: '#ffe07a', fg: '#3b2a1e', border: '#3b2a1e', icon: iconCanvas('coin') });
+      }
+      for (const o of this.landmarks || []) {
+        const lm = landmarkInfo(o.landmark);
+        if (!lm?.artwork_title) continue;
+        const [sx, sy] = this.worldToScreen(o.x, o.y);
+        if (sx < -80 || sy < -40 || sx > this.cssW + 80 || sy > this.cssH + 40) continue;
+        this.plate(ctx, sx, sy + 9 + zoom * 1.5, `★ ${truncate(sanitizeText(lm.artwork_title), 10)}`, { size: 11, bg: '#fff3cf', fg: '#5a3113', border: '#c8922a' });
+      }
+    }
+
+    // jump / landmark beacon
+    if (this.beacon) {
+      const t = now - this.beacon.t0;
+      if (t > BEACON_MS) this.beacon = null;
+      else {
+        const [sx, sy] = this.worldToScreen(this.beacon.x, this.beacon.y);
+        const fade = clamp((BEACON_MS - t) / 800, 0, 1);
+        ctx.save();
+        ctx.lineWidth = 3;
+        for (let i = 0; i < 3; i++) {
+          const p = ((t / 1100) + i / 3) % 1, r = 6 + p * 30;
+          ctx.globalAlpha = (1 - p) * 0.9 * fade;
+          ctx.strokeStyle = i % 2 ? '#fff3c0' : '#f4c53c';
+          ctx.beginPath(); ctx.ellipse(sx, sy, r, r * 0.55, 0, 0, Math.PI * 2); ctx.stroke();
+        }
+        const bob = Math.sin(t / 180) * 3;
+        ctx.globalAlpha = fade;
+        ctx.fillStyle = '#f4c53c'; ctx.strokeStyle = '#3b2a1e'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(sx, sy - 8 + bob); ctx.lineTo(sx - 7, sy - 22 + bob); ctx.lineTo(sx + 7, sy - 22 + bob); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
       }
     }
 

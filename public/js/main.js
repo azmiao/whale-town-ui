@@ -1,7 +1,7 @@
 import { Game } from './game.js';
 import { initUI } from './ui.js';
 import { state, on, start } from './store.js';
-import { fallbackOverview } from './world.js';
+import { fallbackOverview, parseGridId } from './world.js';
 import { resName } from './events.js';
 import { CONFIG } from './config.js';
 
@@ -57,14 +57,17 @@ if (!state.overview) {
   ui.toast('暂时连不上鲸鲸小镇，先展示空岛地图，恢复后会自动同步', 8000);
 }
 
-// Deep links: ?block=2,2  ?follow=me  ?light=day|night  ?tab=feed|rank|news|forum|me  ?zoom=2
+// Deep links: ?block=2,2  ?grid=A:3,0:9,9  ?follow=me  ?light=day|night  ?tab=feed|rank|news|forum|me  ?zoom=2
 const q = new URLSearchParams(location.search);
 if (q.get('light')) ui.setLight(q.get('light'));
 if (q.get('tab')) { ui.openPanel(); ui.setTab(q.get('tab')); }
 if (q.get('block')) game.focusBlock(q.get('block'), true);
+const deepGrid = parseGridId(q.get('grid'));
+if (deepGrid?.gx != null) game.focusGrid(deepGrid.blockId, deepGrid.gx, deepGrid.gy);
+else if (deepGrid) game.focusBlock(deepGrid.blockId, true);
 if (q.get('follow') === 'me' && !CONFIG.disableLocal) ui.followMe();
 for (let i = Number(q.get('zoom') || 0); i > 0; i--) game.zoomStep(1);
-if (q.get('block') || (q.get('follow') && !CONFIG.disableLocal)) { game.cam = { ...game.tgt }; }
+if (q.get('block') || deepGrid || (q.get('follow') && !CONFIG.disableLocal)) { game.cam = { ...game.tgt }; }
 
 // ?demo=1 plays a few made-up events on the plaza so the animations can be previewed
 // when the town happens to be quiet. Nothing is sent anywhere and the feed is untouched.

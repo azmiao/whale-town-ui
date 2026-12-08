@@ -19,6 +19,13 @@
 
 <div id="hud-stats" aria-label="小镇概况"></div>
 
+<div id="hud-tools">
+  <form id="jump-box" class="frame dark" autocomplete="off" role="search">
+    <input id="jump-input" type="text" enterkeyhint="go" placeholder="跳转：3,0 · 3,0:7,7 · 地名 (/)" aria-label="跳转到坐标、区块、地标或居民">
+    <div id="jump-suggest" class="frame paper" role="listbox" hidden></div>
+  </form>
+</div>
+
 <div id="location" class="frame paper" hidden></div>
 
 <div id="clock" class="frame wood" title="点击切换：自动 / 白天 / 夜晚">
@@ -51,6 +58,8 @@
     <p id="dlg-text"></p>
   </div>
 </div>
+
+<div id="coord-readout" class="frame dark" hidden></div>
 
 <div id="hotbar" hidden></div>
 <div id="toast" aria-live="polite"></div>
