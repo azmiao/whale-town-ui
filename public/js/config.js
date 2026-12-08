@@ -13,6 +13,10 @@ export const CONFIG = {
   pauseWhenHidden: false, // pause all polling (incl. overview) when page is hidden
   fetchCache: 'no-store', // 'default' in Toy mode to honor CDN Cache-Control
   defaultFog: true, // anti-cheat fog default toggle
+  // Plugins from public/plugins/<id>/ (see public/plugins/README.md). They run with the
+  // page's full rights, so only list plugins you trust. Example:
+  //   plugins: [{ id: 'wwe', options: { apiBase: 'https://wwe.example.com' } }],
+  plugins: [],
   pollMs: {
     overviewLive: 8000,
     overviewRedacted: 20000,
