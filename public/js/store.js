@@ -17,6 +17,10 @@ function spectatorUrl(name) {
   return `${base}${SPECTATOR_PATHS[name][style]}`;
 }
 
+// Market data only exists on the live API (proxy style); static snapshots don't carry it.
+export const marketEnabled = () => CONFIG.apiStyle !== 'static' && isTabVisible('market');
+const marketUrl = (name, qs = '') => `${String(CONFIG.apiBase || '').replace(/\/+$/, '')}/api/spectator/market/${name}${qs ? `?${qs}` : ''}`;
+
 const listeners = new Map();
 export function on(evt, fn) {
   if (!listeners.has(evt)) listeners.set(evt, new Set());
@@ -45,6 +49,9 @@ export const state = {
   journal: [],
   online: true,
   lastSync: 0,
+  market: null, // /api/spectator/market/summary (only fetched while the market tab is open)
+  marketAt: 0,
+  marketError: null,
 };
 
 async function getJSON(path) {
@@ -208,6 +215,40 @@ function loop(fn, everyMs, { critical = false } = {}) {
   tick();
 }
 
+let marketActive = false;
+async function pollMarket(force = false) {
+  if (!marketEnabled() || (!marketActive && !force)) return;
+  try {
+    state.market = await getJSON(marketUrl('summary'));
+    state.marketError = null;
+    state.marketAt = Date.now();
+  } catch (err) {
+    state.marketError = err.message;
+    throw err;
+  } finally {
+    emit('market', state.market);
+  }
+}
+
+// The UI tells us when the market tab is on screen; summaries are only polled then.
+export function setMarketActive(on) {
+  marketActive = !!on;
+  if (marketActive && Date.now() - state.marketAt > 30000) pollMarket().catch(() => {});
+}
+
+const klineCache = new Map();
+export async function loadKline(code, tier, interval) {
+  const key = `${code}|${tier}|${interval}`;
+  const hit = klineCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.data;
+  const qs = new URLSearchParams({ item_code: code, interval, limit: '120' });
+  if (tier && tier !== 'ALL') qs.set('quality_tier', tier);
+  const data = await getJSON(marketUrl('kline', qs.toString()));
+  klineCache.set(key, { at: Date.now(), data });
+  if (klineCache.size > 40) klineCache.delete(klineCache.keys().next().value);
+  return data;
+}
+
 export async function refreshOverviewSoon(delay = 1500) {
   setTimeout(() => pollOverview().catch(() => {}), delay);
 }
@@ -250,6 +291,9 @@ export async function start() {
   }
   if (isTabVisible('forum')) {
     loop(pollForum, pm.forum || 60000);
+  }
+  if (marketEnabled()) {
+    loop(pollMarket, pm.market || 60000);
   }
   if (!CONFIG.disableLocal) {
     loop(pollLocal, 5000);

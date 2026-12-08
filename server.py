@@ -39,10 +39,17 @@ SPECTATOR = {
     "/api/spectator/events": 10,
     "/api/spectator/newspaper": 60,
     "/api/spectator/forum": 30,
+    "/api/spectator/market/summary": 30,
+    "/api/spectator/market/kline": 30,
 }
 PUBLIC_PASSTHROUGH = {"/rules": 300, "/recipes": 300}
 ALLOWED_QUERY_PARAMS = {"town_id", "limit"}
-MAX_CACHE_ENTRIES = 64
+# Routes that need more than the default params get their own allow-list.
+ROUTE_QUERY_PARAMS = {
+    "/api/spectator/market/summary": {"town_id", "source", "category", "quality_tier"},
+    "/api/spectator/market/kline": {"town_id", "source", "item_code", "quality_tier", "interval", "limit"},
+}
+MAX_CACHE_ENTRIES = 128
 # local alias -> (upstream GET path, cache seconds). Read-only by construction.
 LOCAL_AUTHED = {
     "/local/me": ("/me", 4),
@@ -55,12 +62,12 @@ _cache: dict = {}
 _cache_lock = threading.Lock()
 
 
-def sanitize_query(query: str) -> str:
+def sanitize_query(query: str, allowed=ALLOWED_QUERY_PARAMS) -> str:
     if not query:
         return ""
     pairs = []
     for k, v in urllib.parse.parse_qsl(query, keep_blank_values=False):
-        if k in ALLOWED_QUERY_PARAMS and len(v) <= 64:
+        if k in allowed and len(v) <= 64:
             pairs.append((k, v))
     pairs.sort()
     return urllib.parse.urlencode(pairs)
@@ -189,7 +196,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in SPECTATOR or path in PUBLIC_PASSTHROUGH:
             ttl = SPECTATOR.get(path) or PUBLIC_PASSTHROUGH[path]
-            status, body = upstream_get(path, sanitize_query(query), ttl)
+            allowed = ROUTE_QUERY_PARAMS.get(path, ALLOWED_QUERY_PARAMS)
+            status, body = upstream_get(path, sanitize_query(query, allowed), ttl)
             return self._send(status, body, "application/json; charset=utf-8")
 
         if path == "/local/status":

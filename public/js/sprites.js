@@ -812,6 +812,7 @@ const ICONS = {
   sprout: ['............', '..kkk..kkk..', '.knnnkknnNk.', '.knnnnnnnNk.', '..knnnNNNk..', '...kkkNkk...', '.....kNk....', '.....kNk....', '..kkkkTkkkk.', '.kTtTtttTtTk', '..kkkkkkkkk.'],
   sun: ['.....g......', '.g...g...g..', '..g.....g...', '....kkkk....', '...kLLggk...', 'gg.kLgggk.gg', '...kggggk...', '...kgggGk...', '....kkkk....', '..g.....g...', '.g...g...g..'],
   moon: ['............', '....kkkk....', '...kSSSk....', '..kSSSk.....', '.kSSSk......', '.kSSsk......', '.kSSsk....k.', '.kSsssk..kk.', '..kssskkksk.', '...kssssssk.', '....kkkkkk..'],
+  chart: ['............', '........kkk.', '........krk.', '....kkk.krk.', '....kgk.krk.', 'kkk.kgk.krk.', 'knk.kgk.krk.', 'knk.kgk.krk.', 'knk.kgk.krk.', 'kkkkkkkkkkkk', 'kTTTTTTTTTTk'],
   pot: ['...w..w.....', '....w..w....', '..kkkkkkkk..', '.kssssssssk.', 'kkSSSSSSSSkk', 'kskkkkkkkksk', '.kssSSssssk.', '.kssssssssk.', '..kssssssk..', '...koorrk...', '..kkkkkkkk..'],
 };
 

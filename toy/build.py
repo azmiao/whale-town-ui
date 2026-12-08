@@ -183,7 +183,8 @@ def main() -> int:
         return 2
 
     api_base = "../../__toy_api" if args.local_preview else args.api_base.strip().rstrip("/")
-    hide_tabs = ["me"]
+    # The Toy relay has no market routes, so the market tab stays hidden there.
+    hide_tabs = ["me", "market"]
     if not args.include_forum:
         hide_tabs.append("forum")
 
