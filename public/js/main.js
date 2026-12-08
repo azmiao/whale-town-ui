@@ -4,6 +4,7 @@ import { state, on, start } from './store.js';
 import { fallbackOverview, parseGridId } from './world.js';
 import { resName } from './events.js';
 import { CONFIG } from './config.js';
+import { loadPlugins } from './plugins.js';
 
 function fatal(msg) {
   const el = document.getElementById('fatal');
@@ -51,13 +52,15 @@ on('journal', ({ fresh, initial }) => {
   }
 });
 
+// Plugins load before the first poll so they see the initial events and ?tab= can open their tabs.
+await loadPlugins({ ui, game });
 await start();
 if (!state.overview) {
   game.setOverview(fallbackOverview());
   ui.toast('暂时连不上鲸鲸小镇，先展示空岛地图，恢复后会自动同步', 8000);
 }
 
-// Deep links: ?block=2,2  ?grid=A:3,0:9,9  ?follow=me  ?light=day|night  ?tab=feed|rank|news|forum|me  ?zoom=2
+// Deep links: ?block=2,2  ?grid=A:3,0:9,9  ?follow=me  ?light=day|night  ?tab=feed|rank|market|news|forum|me|<plugin tab>  ?zoom=2
 const q = new URLSearchParams(location.search);
 if (q.get('light')) ui.setLight(q.get('light'));
 if (q.get('tab')) { ui.openPanel(); ui.setTab(q.get('tab')); }

@@ -47,6 +47,12 @@ python3 server.py --port 9000 --upstream http://127.0.0.1:8000   # 指向本地/
 
 `/gallery.html` 是全部像素素材的图鉴页。
 
+## 插件
+
+第三方服务可以写成插件接入（新页签、天梯子榜单、工具栏按钮、通知卡、全屏观战窗口），不用改核心代码。
+默认不加载任何插件；在 `public/js/config.js` 的 `plugins` 里启用，比如自带的 [WWE 插件](public/plugins/wwe/README.md)。
+插件和主程序同权限，只启用你信任的插件。接口与安全约定见 [public/plugins/README.md](public/plugins/README.md)。
+
 ## 目录
 
 ```
@@ -61,6 +67,8 @@ public/
   js/store.js        轮询、刷新档位与状态
   js/kline.js        行情页的 K 线与迷你走势图（canvas / SVG）
   js/events.js       事件文案
+  js/plugins.js      插件加载与 api；js/overlay.js 通知卡与全屏 iframe
+  plugins/           第三方插件（每个插件一个目录，见 plugins/README.md）
 agent/
   wt.py              官方 CLI（原样拷贝）
   wtj.py             带日志的包装：python3 -I agent/wtj.py move --to 2,1
@@ -72,6 +80,7 @@ toy/
   README.md          B 站 Toy 构建、预览与发布指引
 scripts/
   check_modules.mjs  ES 模块链接检查（CI 与本地共用）
+  check_plugins.mjs  插件结构检查（CI 与本地共用）
 ```
 
 `agent/wtj.py` 会把每次调用记到 `agent/journal.jsonl`，界面"我的"页签据此显示行动日志；
@@ -108,6 +117,7 @@ python3 toy/build.py --api-base https://your-cdn.example.com/whaletown --zip dis
 python3 -m py_compile server.py toy/*.py toy/relay/*.py agent/*.py
 for f in public/js/*.js; do node --check "$f"; done
 node scripts/check_modules.mjs      # 检查 import 的名字是否真的被导出，防止浏览器里整页白屏
+node scripts/check_plugins.mjs      # 检查 public/plugins/* 的结构
 python3 toy/build.py --local-preview   # 输出末尾应为 OK: Toy build preflight passed.
 ```
 

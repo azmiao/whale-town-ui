@@ -47,6 +47,16 @@ jobs:
         # ReferenceErrors from missing browser globals are expected and ignored.
         run: node scripts/check_modules.mjs
 
+      - name: Plugin check
+        # public/plugins/*: loads without browser globals, imports only its own files,
+        # default export shape, README.md present.
+        run: |
+          for f in public/plugins/*/*.js; do
+            [ -e "$f" ] || continue
+            node --check "$f" || { echo "::error file=$f::node --check failed"; exit 1; }
+          done
+          node scripts/check_plugins.mjs
+
       - name: Toy build preflight
         run: |
           python3 toy/build.py --local-preview | tee "$RUNNER_TEMP/toy-build.log"

@@ -199,6 +199,8 @@ def main() -> int:
         "pauseWhenHidden": True,
         "fetchCache": "default",
         "defaultFog": bool(args.default_fog),
+        # Plugins are never part of a Toy build (public/plugins/ isn't copied either).
+        "plugins": [],
         "pollMs": {
             "overviewLive": 15000,
             "overviewRedacted": 30000,

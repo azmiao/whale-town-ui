@@ -25,6 +25,7 @@ const RES_ICON = { ORE: 'ore', WOOD: 'wood', SALT: 'salt', FRUIT: 'fruit' };
 const BUILDING_NAME = { WAREHOUSE: '扩建仓库', TRADE_POST: '自助挂单亭', RELAY_BEACON: '信号中继塔', WORKSHOP: '制造工坊', KITCHEN: '烹饪厨房', LANDMARK: '地标' };
 const VEHICLE_NAME = { small_vehicle: '轻型手推车', medium_vehicle: '双轮马车', large_vehicle: '重型货车', xl_vehicle: '巨鲸列车' };
 const TIER_NAME = ['畅通', '繁忙', '拥堵'];
+const PLUGIN_RANKS = new Map(); // rank id -> render fn (registered by plugins)
 const RANKS = [
   { id: 'all_time_wealth', label: '财富总榜' },
   { id: 'weekly_rising', label: '7日增量' },
@@ -262,6 +263,7 @@ function renderFeed() {
 function renderRank() {
   const lb = state.leaderboards;
   let html = `<div class="subtabs">${RANKS.map((r) => `<button class="subtab ${ui.rank === r.id ? 'on' : ''}" data-rank="${r.id}">${r.label}</button>`).join('')}</div>`;
+  if (PLUGIN_RANKS.has(ui.rank)) return html + PLUGIN_RANKS.get(ui.rank)();
   if (!lb) return html + '<p class="hint">榜单加载中…</p>';
   if (lb.spectator_meta?.warming_up) return html + `<p class="hint">反作弊延迟榜单预热中（约 ${fmtNum(lb.spectator_meta.ready_in_sec || 300)} 秒）…</p>`;
   const rows = lb[ui.rank] || [];
@@ -607,6 +609,9 @@ export function initUI(game) {
 
   tabs.addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) setTab(t.dataset.tab); });
   body.addEventListener('click', (e) => {
+    // plugin actions: [data-pa] inside a plugin's own container
+    const pa = e.target.closest('[data-pa]'), owner = pa?.closest('[data-plugin]');
+    if (pa && owner) { pluginActions.get(owner.dataset.plugin)?.get(pa.dataset.pa)?.({ ...pa.dataset }, pa); return; }
     const el = e.target.closest('[data-load-replies],[data-landmark],[data-block],[data-actor],[data-post],[data-forum-tag],[data-forum-closed],[data-rank],[data-issue],[data-follow],[data-unselect],[data-mk-cat],[data-mk-sort],[data-mk-item],[data-mk-iv],[data-mk-close]');
     if (!el) return;
     const d = el.dataset;
@@ -926,8 +931,56 @@ export function initUI(game) {
     });
   }
 
+  // ---- plugin host: the only surface public/js/plugins.js builds the plugin api from ----
+  const pluginOwner = new Map(); // 'tab:<id>' / 'rank:<id>' -> plugin id
+  const pluginActions = new Map(); // plugin id -> Map(action -> fn)
+  const pluginView = (plugin, fn) => () => `<div class="plugin-view" data-plugin="${h(plugin)}">${fn()}</div>`;
+  const VIEW_ID = /^[a-z0-9_-]{1,32}$/;
+  const checkViewId = (id) => { if (!VIEW_ID.test(String(id))) throw new Error(`页签 id 需匹配 ${VIEW_ID}`); };
+  const pluginHost = {
+    addTab(plugin, { id, label, icon, render: fn }) {
+      checkViewId(id);
+      if (TABS.some((t) => t.id === id)) throw new Error(`页签 ${id} 已存在`);
+      const t = { id, label: h(String(label || id)), icon: String(icon || 'scroll') };
+      TABS.push(t);
+      if (isTabVisible(id)) VISIBLE_TABS.push(t);
+      RENDER[id] = pluginView(plugin, fn);
+      pluginOwner.set(`tab:${id}`, plugin);
+      drawTabs();
+    },
+    addRankTab(plugin, { id, label, render: fn }) {
+      checkViewId(id);
+      if (RANKS.some((r) => r.id === id)) throw new Error(`榜单 ${id} 已存在`);
+      RANKS.push({ id, label: h(String(label || id)) });
+      PLUGIN_RANKS.set(id, pluginView(plugin, fn));
+      pluginOwner.set(`rank:${id}`, plugin);
+      refresh('rank');
+    },
+    onAction(plugin, name, fn) {
+      if (!pluginActions.has(plugin)) pluginActions.set(plugin, new Map());
+      pluginActions.get(plugin).set(String(name), fn);
+    },
+    requestRender(plugin) {
+      const mine = pluginOwner.get(`tab:${ui.tab}`) === plugin || (ui.tab === 'rank' && pluginOwner.get(`rank:${ui.rank}`) === plugin);
+      if (mine) render(true);
+    },
+    addToolbarButton(plugin, { label, title, onClick }) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'frame btn'; b.textContent = String(label || plugin);
+      if (title) b.title = String(title);
+      b.dataset.plugin = plugin;
+      b.addEventListener('click', onClick);
+      $('#toolbar').insertBefore(b, $('#btn-panel'));
+      return { setHidden(v) { b.hidden = !!v; }, setBadge(v) { b.classList.toggle('ping', !!v); } };
+    },
+    html: { escape: h, text, actorLink, blockLink, avatar },
+    focusBlock(id) { return game.focusBlock(id, true); },
+    focusActor(id) { focusResident(id); },
+  };
+
   return {
     toast,
+    pluginHost,
     setTab,
     followMe,
     pushDialogue,

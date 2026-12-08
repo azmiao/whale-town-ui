@@ -294,6 +294,7 @@ export class Game {
     });
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement || e.metaKey || e.ctrlKey) return;
+      if (document.body.classList.contains('overlay-open')) return; // a plugin overlay has the screen
       const pan = 70 / this.cam.zoom;
       const k = e.key.toLowerCase();
       if (k === 'arrowleft' || k === 'a') { this.follow = null; this.tgt.x -= pan; }

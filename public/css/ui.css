@@ -236,6 +236,22 @@ body.no-hotbar #dialogue { bottom: calc(16px + var(--sab)); }
   .hb-wallet { position: absolute; left: 0; top: -58px; flex-direction: row; }
   #dialogue { bottom: calc(150px + var(--sab)); }
 }
+/* plugin host: toolbar badge, notice card, iframe overlay */
+#toolbar .btn.ping { animation: blink 1.2s steps(2) infinite; box-shadow: 0 0 0 2px var(--bad); }
+.plugin-notice { position: fixed; top: calc(68px + var(--sat)); left: calc((100vw - var(--panel-open, 0px)) / 2); transform: translateX(-50%); width: min(440px, calc(100vw - 32px)); z-index: 40; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.plugin-notice .pn-title { font-size: 15px; font-weight: 900; color: #5a3113; }
+.plugin-notice .pn-desc { font-size: 12px; overflow-wrap: anywhere; }
+.plugin-notice .pn-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+.plugin-notice .pn-actions .btn { height: 30px; font-size: 12px; padding: 0 12px; }
+.plugin-overlay { position: fixed; inset: 0; z-index: 60; background: rgba(20, 12, 6, .78); display: flex; align-items: center; justify-content: center; padding: 14px; }
+.plugin-overlay .po-box { width: min(1380px, 96vw); height: min(880px, 92vh); display: flex; flex-direction: column; padding: 4px; }
+.plugin-overlay .po-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 4px 8px; flex-wrap: wrap; }
+.plugin-overlay .po-head { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.plugin-overlay .po-title { color: #5a3113; font-size: 14px; }
+.plugin-overlay .po-sub { font-size: 12px; }
+.plugin-overlay .po-close { height: 28px; font-size: 12px; padding: 0 10px; }
+.plugin-overlay .po-frame { flex: 1; width: 100%; border: 2px solid var(--ink); background: #09101f; }
+
 @media (max-width: 860px) {
   :root { --panel-w: min(404px, 100vw); }
   #hud-stats { display: none; }

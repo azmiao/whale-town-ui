@@ -25,6 +25,7 @@ const listeners = new Map();
 export function on(evt, fn) {
   if (!listeners.has(evt)) listeners.set(evt, new Set());
   listeners.get(evt).add(fn);
+  return () => listeners.get(evt)?.delete(fn);
 }
 function emit(evt, data) {
   for (const fn of listeners.get(evt) || []) {
@@ -236,6 +237,15 @@ function loop(fn, everyMs, { critical = false, slowable = true } = {}) {
   loops.add(entry);
   tick();
   return () => entry.stop();
+}
+
+// Exposed to plugins: same pause-when-hidden, backoff and refresh-mode rules as the core feeds.
+export const poll = (fn, everyMs) => loop(fn, everyMs);
+
+// GET /local/<name> (read-only aliases served by server.py). null when there is no local agent.
+export async function localGet(name) {
+  if (CONFIG.disableLocal || !state.local?.has_agent) return null;
+  try { return await getJSON(`/local/${name}`); } catch { return null; }
 }
 
 export function setRefreshMode(mode) {
