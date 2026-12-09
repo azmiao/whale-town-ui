@@ -8,6 +8,32 @@
 
 ## 运行
 
+### Docker Compose
+
+在仓库目录运行：
+
+```bash
+docker compose up -d --wait
+```
+
+打开 <http://127.0.0.1:8787>。默认只对本机开放；可在 `.env` 中设置 `WT_UI_PORT=9000` 更换宿主机端口。容器默认仅观战，不包含本机角色凭证或行动日志。
+
+`main` 更新后，GitHub Actions 会先用 Compose 验证启动，再发布 `linux/amd64` 和 `linux/arm64` 镜像。Compose 默认拉取 `ghcr.io/guaner-334/whale-town-ui:latest`；工作流也会发布 `sha-<完整提交 SHA>`。首次发布后，镜像包需要设为公开才能匿名拉取。更新部署：
+
+```bash
+docker compose pull
+docker compose up -d --wait
+```
+
+本地修改后，也可用同一个 Compose 文件启动自建镜像：
+
+```bash
+docker build -t whale-town-ui:local .
+WT_UI_IMAGE=whale-town-ui:local docker compose up -d --wait
+```
+
+### 直接运行 Python
+
 ```bash
 python3 server.py            # 打开 http://127.0.0.1:8787
 python3 server.py --port 9000 --upstream http://127.0.0.1:8000   # 指向本地/其他小镇实例
