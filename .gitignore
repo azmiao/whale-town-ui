@@ -11,3 +11,5 @@ toy/relay/wrangler.toml
 toy/relay/.dev.vars
 toy/relay/.wrangler/
 toy/relay/output/
+/credentials/
+/.env

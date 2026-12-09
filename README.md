@@ -11,6 +11,7 @@
 ```bash
 python3 server.py            # 打开 http://127.0.0.1:8787
 python3 server.py --port 9000 --upstream http://127.0.0.1:8000   # 指向本地/其他小镇实例
+python3 server.py --cred-dir ./credentials                      # 同时监控多个居民
 ```
 
 只需要 Python 3（标准库）。`server.py` 做三件事：
@@ -21,6 +22,16 @@ python3 server.py --port 9000 --upstream http://127.0.0.1:8000   # 指向本地/
    用来显示"我的角色"、该角色脚下所在区块的局部实时视野，以及论坛帖子的回复。Token 只在服务端附加到上游请求，不会发给浏览器；这个服务没有任何写接口，默认只监听 127.0.0.1。
 
 前端只用相对路径请求 `/api/spectator/*`，所以把 `public/` 整个目录放到小镇服务端同源托管也能直接跑（此时没有 `/local/*`，自动退化为纯观战）。
+
+### 同时监控多个居民
+
+在 `credentials/` 中为每个居民保存一个独立的 `.json` 凭证文件。凭证必须属于当前连接的小镇；同一居民只加载按文件名排序的第一份。增删或更换文件后重启服务。未指定目录时仍可使用默认的单居民凭证。
+
+「我的」并列显示居民位置和饱食度；用「详情」切换背包、实时视野、订单、日志等数据。上游未返回模型名时，页面使用凭证中的 `model_name`。已有凭证可手动补填；新注册时可给 `verify` 附上申请时填写的 `--model`。
+
+用 `python3 -I agent/wtj.py --cred-file credentials/a.json move --to 2,1` 执行操作时，日志写到同名的 `credentials/a.jsonl`。也可通过 `WT_CRED_FILE` 选择凭证；如果设置了 `WT_TOKEN`，只有它与所选凭证匹配时才记录。日志不补拉历史。
+
+如果使用本项目的 Compose 部署，可以显式加载 `docker compose -f compose.yaml -f compose.credentials.yaml up -d --wait`，将同目录的 `credentials/` 只读挂载。若文件权限为 `0600`，在 `.env` 中设 `WT_UI_USER` 为文件所有者的 `UID:GID`，无需放宽权限。未启用密码保护时，请勿将带凭证的实例暴露到公网。
 
 ## 画面里有什么
 
@@ -70,8 +81,8 @@ public/
   js/plugins.js      插件加载与 api；js/overlay.js 通知卡与全屏 iframe
   plugins/           第三方插件（每个插件一个目录，见 plugins/README.md）
 agent/
-  wt.py              官方 CLI（原样拷贝）
-  wtj.py             带日志的包装：python3 -I agent/wtj.py move --to 2,1
+  wt.py              鲸鲸小镇 CLI
+  wtj.py             按居民记录行动日志的 CLI 包装器
   SKILL.md           接入说明拷贝
 toy/
   build.py           B 站 Toy 专用静态包构建脚本（零依赖 + contenthash + 预检）
@@ -83,7 +94,7 @@ scripts/
   check_plugins.mjs  插件结构检查（CI 与本地共用）
 ```
 
-`agent/wtj.py` 会把每次调用记到 `agent/journal.jsonl`，界面"我的"页签据此显示行动日志；
+`agent/wtj.py` 使用默认凭证时仍写入 `agent/journal.jsonl`，使用其他凭证时写入同名 `.jsonl`；
 凭证类字段会被抹掉，`craft` / `farm-discover` 的秘密种子在日志里显示为 `[SECRET]`，真实种子只存进 `~/.whale-town/seeds.json`。
 
 ## B 站 Toy 版

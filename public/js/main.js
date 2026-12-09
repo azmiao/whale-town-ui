@@ -19,9 +19,9 @@ const game = new Game(document.getElementById('game'), hooks);
 const ui = initUI(game);
 Object.assign(hooks, ui.hooks);
 
-on('local', (l) => { game.myId = l.has_agent ? l.resident_id : null; });
+on('local', () => { game.myId = state.activeResidentId; });
 on('overview', ({ overview, moved, arrived }) => game.setOverview(overview, { moved, arrived }));
-on('me', (me) => game.syncMyActor(me));
+on('accounts', () => game.syncMyActors());
 on('localBlock', (blk) => game.syncLocalBlock(blk));
 on('events', ({ fresh, initial }) => game.handleEvents(fresh, initial));
 

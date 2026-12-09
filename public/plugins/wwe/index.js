@@ -148,23 +148,23 @@ export default {
       });
     }
 
-    function applySubusers(subs) {
-      if (subs == null) return false;
+    async function loadSubusers() {
+      const subs = await api.local.get('subusers');
+      if (subs == null) return;
       S.subusersLoaded = true;
       S.mySubusers = normalizeSubusers(subs);
-      return true;
+      api.ui.requestRender();
     }
 
     async function loadLive(checkAlert = true) {
       try {
-        const [live, dummies, subs] = await Promise.all([
+        const [live, dummies] = await Promise.all([
           getJSON('/api/v1/live.json'),
           getJSON('/api/v1/phantom/dummies').catch(() => null),
-          api.local.get('subusers').catch(() => null),
+          loadSubusers(),
         ]);
         S.live = live;
         if (dummies) S.dummies = dummies;
-        applySubusers(subs);
         S.error = null;
         const cm = live?.tournaments?.s2?.current_match;
         if (checkAlert && cm && (cm.phase === 'RING_WALK' || cm.phase === 'FIGHT_LIVE')) {
@@ -193,7 +193,7 @@ export default {
       const fighters = S.live?.fighters || [];
       if (!me?.resident_id) {
         // wait for /local/status (and /local/me when an agent exists) before showing guest mode
-        const loading = !api.env.disableLocal && (!S.localReady || !!api.state.local?.has_agent);
+        const loading = !api.env.disableLocal && (!S.localReady || !!api.state.activeResidentId);
         return { loading, bound: false, hasUnits: false, units: [], resident_id: '', nickname: '游客观战模式', elo: 1400 };
       }
       const matched = fighters.find((f) => f.resident_id === me.resident_id);
@@ -496,15 +496,13 @@ export default {
 
     api.ui.addStylesheet('./style.css');
     api.ui.addRankTab({ id: 'wwe_arena', label: 'WWE拳王', render: renderPanel });
-    api.on('me', () => api.ui.requestRender());
-    api.on('local', (l) => {
+    api.on('accounts', () => api.ui.requestRender());
+    api.on('local', () => {
       S.localReady = true;
+      S.mySubusers = [];
+      S.subusersLoaded = false;
+      if (api.state.activeResidentId) loadSubusers().catch(() => {});
       api.ui.requestRender();
-      if (l?.has_agent && !S.subusersLoaded) {
-        api.local.get('subusers').catch(() => null).then((subs) => {
-          if (applySubusers(subs)) api.ui.requestRender();
-        });
-      }
     });
     api.poll(() => loadLive(true), POLL_MS);
     setInterval(() => {
