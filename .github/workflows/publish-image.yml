@@ -12,8 +12,8 @@ permissions:
   packages: write
 
 concurrency:
-  group: publish-image
-  cancel-in-progress: true
+  group: publish-image-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   publish:
@@ -31,6 +31,9 @@ jobs:
           docker compose up --detach --wait --wait-timeout 30 --pull never
           curl --fail --silent --show-error http://127.0.0.1:8787/gallery.html >/dev/null
           curl --fail --silent --show-error http://127.0.0.1:8787/local/status | jq -e '.has_agent == false'
+          container_id=$(docker compose ps -q whale-town-ui)
+          docker compose stop --timeout 3
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$container_id")" = 0
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         if: github.ref == 'refs/heads/main'
