@@ -185,7 +185,7 @@ async function getLocalJSON(path) {
   if (revision !== localRevision) throw new Error('local session changed');
   if (res.status === 401 && data.error === 'PASSWORD_REQUIRED') setLocalAccess('locked');
   else if (res.status === 403 && data.error === 'PASSWORD_NOT_CONFIGURED') setLocalAccess('disabled');
-  if (!res.ok) throw Object.assign(new Error(`${path} -> HTTP ${res.status}`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(`${path} -> HTTP ${res.status}`), { status: res.status, code: data.error });
   return data;
 }
 
@@ -208,8 +208,24 @@ export async function unlockLocal(password, remember) {
   if (res.status === 401) return '安全密码不正确。';
   if (res.status === 429) return '尝试次数过多，请等待 30 秒后重试。';
   if (!res.ok) return '暂时无法验证，请稍后重试。';
-  if (!await loadLocalStatus()) return '无法开启会话，请确认浏览器允许本站 Cookie 后重试。';
+  if (!await loadLocalStatus()) {
+    return location.protocol === 'http:'
+      ? '浏览器未接受安全会话 Cookie，请改用 HTTPS 后重试。'
+      : '无法开启会话，请确认浏览器允许本站 Cookie 后重试。';
+  }
   for (const poll of [pollLocal, pollLocalBlock, pollOrders, pollJournal]) poll().catch(() => {});
+}
+
+export async function logoutLocal() {
+  const res = await fetch('/local/logout', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
+  });
+  if (res.status === 403) {
+    setLocalAccess('disabled');
+    return;
+  }
+  if (!res.ok) throw new Error('logout failed');
+  setLocalAccess('locked');
 }
 
 async function pollLocal() {
@@ -244,9 +260,11 @@ async function pollJournal() {
   const data = await getLocalJSON(`/local/journal?after=${journalCursor}`);
   if (!data.entries?.length || data.total <= journalCursor) return;
   const initial = journalCursor === 0;
+  const fresh = initial ? data.entries : data.entries.filter((e) => e.n > journalCursor);
   journalCursor = data.total;
-  state.journal = [...state.journal, ...data.entries].slice(-300);
-  emit('journal', { fresh: data.entries, initial });
+  if (!fresh.length) return;
+  state.journal = [...state.journal, ...fresh].slice(-300);
+  emit('journal', { fresh, initial });
 }
 
 function setOnline(v) {

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: [Dockerfile, .dockerignore, compose.yaml, .github/workflows/publish-image.yml]
+    paths: [Dockerfile, .dockerignore, compose.yaml, server.py, .github/workflows/publish-image.yml]
   workflow_dispatch:
 
 permissions:
@@ -25,12 +25,18 @@ jobs:
       - name: Smoke test with Compose
         env:
           WT_UI_IMAGE: whale-town-ui:smoke
+          WT_UI_PASSWORD: compose-smoke-test-only
         run: |
           docker buildx build --platform linux/amd64 --load --tag "$WT_UI_IMAGE" .
           trap 'docker compose logs; docker compose down' EXIT
           docker compose up --detach --wait --wait-timeout 30 --pull never
           curl --fail --silent --show-error http://127.0.0.1:8787/gallery.html >/dev/null
-          curl --fail --silent --show-error http://127.0.0.1:8787/local/status | jq -e '.has_agent == false'
+          status_url=http://127.0.0.1:8787/local/status
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' "$status_url")" = 401
+          cookie=$(curl --fail --silent --show-error -D - -o /dev/null \
+            -H 'Content-Type: application/json' --data "{\"password\":\"$WT_UI_PASSWORD\"}" \
+            http://127.0.0.1:8787/local/login | tr -d '\r' | sed -n 's/^Set-Cookie: \([^;]*\).*/\1/p')
+          curl --fail --silent --show-error -H "Cookie: $cookie" "$status_url" | jq -e '.has_agent == false and .authenticated == true'
           container_id=$(docker compose ps -q whale-town-ui)
           docker compose stop --timeout 3
           test "$(docker inspect --format '{{.State.ExitCode}}' "$container_id")" = 0

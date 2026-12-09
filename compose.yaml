@@ -1,6 +1,8 @@
 services:
   whale-town-ui:
     image: ${WT_UI_IMAGE:-ghcr.io/guaner-334/whale-town-ui:latest}
+    environment:
+      WT_UI_PASSWORD: ${WT_UI_PASSWORD:-}
     ports:
       - "127.0.0.1:${WT_UI_PORT:-8787}:8787"
     restart: unless-stopped

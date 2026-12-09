@@ -64,6 +64,8 @@ export default {
 | `api.map` | `focusBlock(blockId)`、`focusActor(residentId)` |
 | `api.log(...)` | 带插件前缀的 `console.info` |
 
+`local` 在本机访问状态变化时触发（如锁定、解锁），可能触发多次；`disableLocal` 模式不触发。收到 `has_agent: false` 时应清空插件缓存的本机角色数据。
+
 ## 检查
 
 ```bash

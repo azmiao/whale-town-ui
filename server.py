@@ -22,6 +22,7 @@ import mimetypes
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 import urllib.error
@@ -29,7 +30,6 @@ import urllib.parse
 import urllib.request
 import zlib
 from collections import deque
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -70,7 +70,9 @@ POST_ID_RE = re.compile(r"^fp_[A-Za-z0-9_-]{4,32}$")
 SENSITIVE_KEY_PARTS = ("token", "secret", "password", "passwd", "authorization", "api_key", "apikey", "cookie")
 
 SESSION_COOKIE = "__Secure-wt-ui-session"
-SESSION_SECONDS = 30 * 24 * 60 * 60
+SESSION_ATTRIBUTES = "Path=/local/; HttpOnly; Secure; SameSite=Strict"
+SESSION_SECONDS = 12 * 60 * 60
+REMEMBER_SESSION_SECONDS = 30 * 24 * 60 * 60
 _session_key = secrets.token_bytes(32)
 _login_failures = deque()
 _login_lock = threading.Lock()
@@ -180,7 +182,7 @@ def read_journal(after, limit=200):
                 except ValueError:
                     continue
                 if isinstance(entry, dict):
-                    entries.append({"n": total, **redact(entry)})
+                    entries.append({**redact(entry), "n": total})
     except OSError:
         pass
     return {"total": total, "entries": entries[-limit:]}
@@ -211,13 +213,13 @@ class Handler(BaseHTTPRequestHandler):
                    "application/json; charset=utf-8", headers)
 
     def _has_session(self):
-        try:
-            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
-        except CookieError:
+        for item in self.headers.get("Cookie", "").split(";"):
+            name, _, value = item.lstrip().partition("=")
+            if name == SESSION_COOKIE:
+                break
+        else:
             return False
-        if not cookie:
-            return False
-        expires, _, signature = cookie.value.partition(".")
+        expires, _, signature = value.partition(".")
         if not (expires.isascii() and expires.isdecimal() and len(expires) <= 12
                 and int(expires) > time.time() and signature.isascii()):
             return False
@@ -225,12 +227,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.close_connection = True
-        if self.path != "/local/login":
+        if self.path not in ("/local/login", "/local/logout"):
             return self._json(404, {"error": "NOT_FOUND"})
         if not Config.password:
             return self._json(403, {"error": "PASSWORD_NOT_CONFIGURED"})
         if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
             return self._json(415, {"error": "EXPECTED_JSON"})
+        if self.path == "/local/logout":
+            cookie = f"{SESSION_COOKIE}=; {SESSION_ATTRIBUTES}; Max-Age=0"
+            return self._json(200, {"ok": True}, (("Set-Cookie", cookie),))
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 8192:
@@ -240,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict) or not isinstance(data.get("password"), str):
                 raise ValueError
             password = data["password"].encode()
-        except (ValueError, TimeoutError):
+        except (ValueError, RecursionError, socket.timeout):
             return self._json(400, {"error": "INVALID_LOGIN"})
 
         with _login_lock:
@@ -259,11 +264,13 @@ class Handler(BaseHTTPRequestHandler):
         if result == 401:
             return self._json(401, {"error": "INVALID_PASSWORD"})
 
-        expires = str(int(time.time()) + SESSION_SECONDS)
+        remember = data.get("remember") is True
+        lifetime = REMEMBER_SESSION_SECONDS if remember else SESSION_SECONDS
+        expires = str(int(time.time()) + lifetime)
         signature = hmac.digest(_session_key, expires.encode(), "sha256").hex()
-        cookie = f"{SESSION_COOKIE}={expires}.{signature}; Path=/local/; HttpOnly; Secure; SameSite=Strict"
-        if data.get("remember") is True:
-            cookie += f"; Max-Age={SESSION_SECONDS}"
+        cookie = f"{SESSION_COOKIE}={expires}.{signature}; {SESSION_ATTRIBUTES}"
+        if remember:
+            cookie += f"; Max-Age={lifetime}"
         return self._json(200, {"ok": True}, (("Set-Cookie", cookie),))
 
     def do_HEAD(self):
@@ -293,6 +300,7 @@ class Handler(BaseHTTPRequestHandler):
             creds = Config.credentials()
             return self._json(200, {
                 "has_agent": bool(creds.get("permanent_token")),
+                "authenticated": True,
                 "resident_id": creds.get("resident_id"),
                 "nickname": creds.get("nickname"),
                 "upstream": Config.upstream,
