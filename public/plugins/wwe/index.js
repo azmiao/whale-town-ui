@@ -58,6 +58,7 @@ export default {
       mySubusers: [], // the local agent's pets from /local/subusers
       localReady: false,
       subusersLoaded: false,
+      localRevision: 0,
       error: null,
       subView: 'me', // 'me' | 'season' | 'ladder'
       activeSeason: 's1',
@@ -157,6 +158,7 @@ export default {
 
     async function loadLive(checkAlert = true) {
       try {
+        const revision = S.localRevision;
         const [live, dummies, subs] = await Promise.all([
           getJSON('/api/v1/live.json'),
           getJSON('/api/v1/phantom/dummies').catch(() => null),
@@ -164,7 +166,7 @@ export default {
         ]);
         S.live = live;
         if (dummies) S.dummies = dummies;
-        applySubusers(subs);
+        if (revision === S.localRevision) applySubusers(subs);
         S.error = null;
         const cm = live?.tournaments?.s2?.current_match;
         if (checkAlert && cm && (cm.phase === 'RING_WALK' || cm.phase === 'FIGHT_LIVE')) {
@@ -499,10 +501,15 @@ export default {
     api.on('me', () => api.ui.requestRender());
     api.on('local', (l) => {
       S.localReady = true;
+      const revision = ++S.localRevision;
+      if (!l?.has_agent) {
+        S.mySubusers = [];
+        S.subusersLoaded = false;
+      }
       api.ui.requestRender();
       if (l?.has_agent && !S.subusersLoaded) {
         api.local.get('subusers').catch(() => null).then((subs) => {
-          if (applySubusers(subs)) api.ui.requestRender();
+          if (revision === S.localRevision && applySubusers(subs)) api.ui.requestRender();
         });
       }
     });

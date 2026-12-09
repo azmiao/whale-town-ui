@@ -44,6 +44,7 @@ export const state = {
   newspaper: [],
   forum: [],
   local: { has_agent: false },
+  localAccess: 'checking',
   me: null,
   localBlock: null,
   myOrders: [],
@@ -157,9 +158,63 @@ async function pollForum() {
   emit('forum', state.forum);
 }
 
+let localRevision = 0;
+
+function setLocalAccess(access) {
+  if (state.localAccess === access) return;
+  const wasReady = state.localAccess === 'ready';
+  state.localAccess = access;
+  if (wasReady && access !== 'ready') {
+    localRevision++;
+    state.local = { has_agent: false };
+    state.me = null;
+    state.localBlock = null;
+    state.myOrders = [];
+    state.journal = [];
+    journalCursor = 0;
+    emit('me', null);
+    emit('localBlock', null);
+  }
+  emit('local', state.local);
+}
+
+async function getLocalJSON(path) {
+  const revision = localRevision;
+  const res = await fetch(path, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+  const data = await res.json();
+  if (revision !== localRevision) throw new Error('local session changed');
+  if (res.status === 401 && data.error === 'PASSWORD_REQUIRED') setLocalAccess('locked');
+  else if (res.status === 403 && data.error === 'PASSWORD_NOT_CONFIGURED') setLocalAccess('disabled');
+  if (!res.ok) throw Object.assign(new Error(`${path} -> HTTP ${res.status}`), { status: res.status });
+  return data;
+}
+
+async function loadLocalStatus() {
+  try {
+    state.local = await getLocalJSON('/local/status');
+  } catch {
+    if (state.localAccess === 'checking') setLocalAccess('unavailable');
+    return false;
+  }
+  setLocalAccess('ready');
+  return true;
+}
+
+export async function unlockLocal(password, remember) {
+  const res = await fetch('/local/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password, remember }), redirect: 'error',
+  });
+  if (res.status === 401) return '安全密码不正确。';
+  if (res.status === 429) return '尝试次数过多，请等待 30 秒后重试。';
+  if (!res.ok) return '暂时无法验证，请稍后重试。';
+  if (!await loadLocalStatus()) return '无法开启会话，请确认浏览器允许本站 Cookie 后重试。';
+  for (const poll of [pollLocal, pollLocalBlock, pollOrders, pollJournal]) poll().catch(() => {});
+}
+
 async function pollLocal() {
   if (!state.local.has_agent) return;
-  const me = await getJSON('/local/me');
+  const me = await getLocalJSON('/local/me');
   const prevBlock = state.me?.current_block;
   state.me = me;
   if (me.starved_offline && state.localBlock) { state.localBlock = null; emit('localBlock', null); }
@@ -171,7 +226,7 @@ async function pollLocal() {
 
 async function pollLocalBlock() {
   if (!state.local.has_agent || state.me?.starved_offline) return;
-  const blk = await getJSON('/local/block');
+  const blk = await getLocalJSON('/local/block');
   if (!blk || !blk.block_id) return;
   state.localBlock = blk;
   emit('localBlock', blk);
@@ -179,15 +234,15 @@ async function pollLocalBlock() {
 
 async function pollOrders() {
   if (!state.local.has_agent) return;
-  const data = await getJSON('/local/orders');
+  const data = await getLocalJSON('/local/orders');
   state.myOrders = data.orders || [];
   emit('orders', state.myOrders);
 }
 
 async function pollJournal() {
   if (!state.local.has_agent) return;
-  const data = await getJSON(`/local/journal?after=${journalCursor}`);
-  if (!data.entries || !data.entries.length) return;
+  const data = await getLocalJSON(`/local/journal?after=${journalCursor}`);
+  if (!data.entries?.length || data.total <= journalCursor) return;
   const initial = journalCursor === 0;
   journalCursor = data.total;
   state.journal = [...state.journal, ...data.entries].slice(-300);
@@ -245,7 +300,7 @@ export const poll = (fn, everyMs) => loop(fn, everyMs);
 // GET /local/<name> (read-only aliases served by server.py). null when there is no local agent.
 export async function localGet(name) {
   if (CONFIG.disableLocal || !state.local?.has_agent) return null;
-  try { return await getJSON(`/local/${name}`); } catch { return null; }
+  try { return await getLocalJSON(`/local/${name}`); } catch { return null; }
 }
 
 export function setRefreshMode(mode) {
@@ -299,14 +354,7 @@ export async function loadKline(code, tier, interval) {
 
 // Replies to a forum post, read through the local agent (server.py /local/forum-replies).
 export async function loadForumReplies(postId) {
-  const res = await fetch(`/local/forum-replies?id=${encodeURIComponent(postId)}`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const e = data?.error;
-    const err = new Error((typeof e === 'string' ? e : e?.message || e?.code) || `HTTP ${res.status}`);
-    err.status = res.status;
-    throw err;
-  }
+  const data = await getLocalJSON(`/local/forum-replies?id=${encodeURIComponent(postId)}`);
   return Array.isArray(data) ? data : (data.replies || data.items || []);
 }
 
@@ -334,13 +382,9 @@ function bindVisibilityRefresh() {
 }
 
 export async function start() {
-  if (CONFIG.disableLocal) {
-    state.local = { has_agent: false };
-  } else {
-    try { state.local = await getJSON('/local/status'); } catch { state.local = { has_agent: false }; }
-  }
-  emit('local', state.local);
+  const local = CONFIG.disableLocal ? null : loadLocalStatus();
   try { await pollOverview(); } catch (err) { console.warn('[store] first overview failed', err.message); setOnline(false); }
+  await local;
   bindVisibilityRefresh();
   const pm = CONFIG.pollMs || {};
   // first load is sequential so the map appears before the side data

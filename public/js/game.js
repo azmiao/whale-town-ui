@@ -454,6 +454,15 @@ export class Game {
 
   syncLocalBlock(blk) {
     if (!this.world) return;
+    if (!state.local.has_agent) {
+      for (const [id, actor] of this.actors) {
+        if (!actor.isMe && (!state.redacted || actor.ambient)) continue;
+        actor.releaseSpot();
+        this.actors.delete(id);
+        if (this.follow === id) this.follow = null;
+        if (this.selectedActor === id) this.selectedActor = null;
+      }
+    }
     // Drop stale local-vision plots before applying the current block's live farm plots.
     for (const [id, p] of [...this.plots]) {
       if (p.fromLocal && (!blk || p.bid !== blk.block_id)) this.plots.delete(id);

@@ -43,10 +43,15 @@ python3 server.py --port 9000 --upstream http://127.0.0.1:8000   # 指向本地/
 
 1. 托管 `public/` 里的静态前端；
 2. 转发公开的 `/api/spectator/*`（线上没开 CORS，所以需要同源转发）；
-3. 如果本机有 `~/.whale-town/credentials.json`，额外提供 **只读** 的 `/local/me`、`/local/block`、`/local/orders`、`/local/journal`、`/local/forum-replies`，
-   用来显示"我的角色"、该角色脚下所在区块的局部实时视野，以及论坛帖子的回复。Token 只在服务端附加到上游请求，不会发给浏览器；这个服务没有任何写接口，默认只监听 127.0.0.1。
+3. 如果本机有 `~/.whale-town/credentials.json`，配置 `WT_UI_PASSWORD` 并登录后才可读取居民状态、实时视野、日志和论坛回复等数据。居民 Token 只发送给上游，不会发给浏览器。服务默认只监听 127.0.0.1。
 
 前端只用相对路径请求 `/api/spectator/*`，所以把 `public/` 整个目录放到小镇服务端同源托管也能直接跑（此时没有 `/local/*`，自动退化为纯观战）。
+
+### 保护「我的」
+
+启动前在环境变量 `WT_UI_PASSWORD` 中设置长随机密码。未设置时不会公开居民数据；观战不受影响。远程访问请通过 HTTPS 反向代理，不要直接暴露 Python 服务端口。
+
+打开「我的」并输入密码。可选择在此浏览器记住 30 天；浏览器只保存会话 Cookie。服务重启后需重新登录。
 
 ## 画面里有什么
 
